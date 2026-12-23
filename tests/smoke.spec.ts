@@ -81,10 +81,41 @@ test('рукой срывается кусок, след остаётся пос
   expect(errors).toEqual([]);
 });
 
-test('палец рвёт за край, а по остальной афише страница прокручивается', async ({
+/** Какие годы лежат в обрывках посетителя. */
+const years = (page: Page): Promise<number[]> =>
+  page.evaluate(() => {
+    const all = ['land', 'port'].flatMap(
+      (f) => JSON.parse(localStorage.getItem(`pnb:scraps:${f}`) ?? '[]') as { sheet: number }[],
+    );
+    return [...new Set(all.map((s) => s.sheet))].sort((x, y) => x - y);
+  });
+const NINE = [0, 5, 6, 7, 8, 9, 10, 11, 12];
+
+test('долгая тяга за угол срывает все девять лет, и этот год клеят заново', async ({
   page,
   isMobile,
-  browserName,
+}) => {
+  test.skip(isMobile, 'палец проверяется отдельно');
+  const errors = watch(page);
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  const f = await page.locator('.frame').first().boundingBox();
+  if (!f) throw new Error('нет афиши');
+  await page.mouse.move(f.x + f.width - 8, f.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(f.x + f.width * 0.2, f.y + f.height * 0.3, { steps: 40 });
+  await page.mouse.up();
+  await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 15_000 });
+  // Стена снова целая: заклеивать нечего.
+  await expect(page.locator('.again')).toBeHidden();
+  expect(await saved(page)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test('палец срывает всю стену за нижний угол, остальная афиша листается', async ({
+  page,
+  isMobile,
 }) => {
   test.skip(!isMobile, 'только телефон');
   const errors = watch(page);
@@ -93,6 +124,12 @@ test('палец рвёт за край, а по остальной афише �
   const zone = page.locator('.grip');
   expect(await zone.evaluate((e) => getComputedStyle(e).touchAction)).toBe('none');
   expect(await page.locator('main').evaluate((e) => getComputedStyle(e).touchAction)).toBe('pan-y');
+  expect(
+    await page
+      .locator('.edge')
+      .first()
+      .evaluate((e) => getComputedStyle(e).touchAction),
+  ).toBe('pan-y');
   await expect.poll(() => zone.evaluate((e) => getComputedStyle(e).pointerEvents)).toBe('auto');
   const b = await zone.boundingBox();
   if (!b) throw new Error('нет зоны');
@@ -109,17 +146,16 @@ test('палец рвёт за край, а по остальной афише �
     });
   // У синтетического касания нет живого указателя, поэтому захват подменяем.
   await zone.evaluate((e) => (e.setPointerCapture = () => undefined));
-  await fire('pointerdown', b.x + b.width * 0.7, b.y + 3);
+  const x = b.x + b.width - 10,
+    y = b.y + b.height - 10;
+  await fire('pointerdown', x, y);
   for (let i = 1; i <= 24; i++) {
-    await fire('pointermove', b.x + b.width * (0.7 - i * 0.004), b.y + 3 + i * 15);
-    await page.waitForTimeout(24);
+    await fire('pointermove', x - i * 10, y - i * 15);
+    await page.waitForTimeout(20);
   }
-  await fire('pointerup', b.x + b.width * 0.6, b.y + 360);
-  await expect.poll(() => saved(page)).toBeGreaterThan(0);
-  expect(browserName).toBeTruthy();
-  // Боковой край: вбок рвёт, а вертикаль остаётся прокрутке.
-  const edge = page.locator('.edge').first();
-  expect(await edge.evaluate((e) => getComputedStyle(e).touchAction)).toBe('pan-y');
+  await fire('pointerup', x - 240, y - 360);
+  await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 15_000 });
   expect(errors).toEqual([]);
 });
 
@@ -130,6 +166,10 @@ test('клавиатурой: сорвать лист, оторвать коре
   await page.locator('.grip').focus();
   await page.keyboard.press('Enter');
   await expect.poll(() => saved(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  // Второе нажатие рвёт стену целиком: мышь для этого не нужна.
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 15_000 });
+  await page.keyboard.press('Enter');
+  await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
   await toLeaf(page, 'tickets');
   const stub = page.locator('.tab').nth(1);
   await expect(stub).toBeVisible();

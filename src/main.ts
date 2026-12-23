@@ -84,6 +84,17 @@ async function start(): Promise<void> {
         say.textContent = `${say.dataset.torn ?? ''} ${under ?? ''}`;
       },
       onWake: () => stir(),
+      onYank: (pieces) => {
+        const key = `pnb:scraps:${shape()}` as const;
+        save(key, [...load(key, []), ...pieces].slice(-24));
+        staleTicket = true;
+        root.classList.add('used');
+        say.textContent = say.dataset.years ?? '';
+      },
+      // Стену только что ободрали: тем же движением на неё клеят этот год.
+      onBare: () => {
+        paste = { t: 0, stroke: -1, time: 1.75 };
+      },
       onChange: () => {
         save(`pnb:rips:${shape()}`, world.saved.slice(-60));
         torn();
@@ -147,7 +158,7 @@ async function start(): Promise<void> {
 
   const now = Math.floor(stageNow());
   const intro = root.classList.contains('first');
-  let paste: { t: number; stroke: number } | null = null;
+  let paste: { t: number; stroke: number; time: number } | null = null;
   // Слушаем с самого начала: нетерпеливый человек мог нажать, пока стена ещё едет по сети.
   let skipped = false;
   if (intro)
@@ -192,7 +203,7 @@ async function start(): Promise<void> {
     last = t;
     const dt = Math.min(raw, 0.05);
     if (paste) {
-      paste.t += dt / 2.3;
+      paste.t += dt / paste.time;
       const stroke = Math.floor(paste.t * 6.5);
       if (stroke !== paste.stroke) {
         paste.stroke = stroke;
@@ -222,6 +233,10 @@ async function start(): Promise<void> {
     root.classList.toggle('at-end', world.sheet === 16);
     if (world.sheet >= 13 && staleTicket) void ticket();
     idle = busy ? 0 : idle + 1;
+    if (idle === 24) {
+      layers.fit();
+      world.getReady();
+    }
     if (busy && raw < 0.2) {
       span += raw;
       spans.push(raw);
@@ -296,7 +311,7 @@ async function start(): Promise<void> {
   else if (intro) {
     seen();
     if (!skipped) {
-      paste = { t: 0, stroke: -1 };
+      paste = { t: 0, stroke: -1, time: 2.3 };
       world.setPaste(0);
     } else root.classList.remove('first');
   }
@@ -396,9 +411,10 @@ async function start(): Promise<void> {
 
   // ---------- Остальное ----------
   stubs.attach(stir);
-  new Tongue(
+  const tongue = new Tongue(
     {
       scraps: SCRAPS,
+      later: 'main .leaf, main > [role="group"] > h2, .layers',
       play: (to, swap) => {
         if (paste) endIntro();
         stir();
@@ -407,15 +423,16 @@ async function start(): Promise<void> {
       after: (to) => {
         lang = to;
         stubs.relabel();
-        layers.relabel();
         touchHint();
         staleTicket = true;
         say.textContent = root.lang === 'ru' ? 'Русская версия' : 'English version';
         stir();
       },
+      done: () => layers.relabel(),
     },
     still,
   );
+  setTimeout(() => tongue.prepare(), 4000);
   const sweep = $<HTMLButtonElement>('.sweep');
   sweep.addEventListener('click', () => {
     world.sweep();

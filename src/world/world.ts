@@ -12,10 +12,12 @@ import {
 } from '../gl/gl.ts';
 import {
   LEFT_FRAG,
+  LIGHT_FRAG,
   MAX_SHEETS,
   MAX_STROKE,
   PAPER_FRAG,
   PAPER_VERT,
+  PATCH_VERT,
   QUAD_VERT,
   RAGS_FRAG,
   SCALE_FRAG,
@@ -23,6 +25,7 @@ import {
   SPRITE_VERT,
   WALL_FRAG,
 } from '../gl/shaders.ts';
+import { Board } from './board.ts';
 import { Holes, type StrokePoint } from './holes.ts';
 import {
   BARE,
@@ -43,6 +46,7 @@ import { lightAt, type Light, type LightMode } from './light.ts';
 import { chase, clamp, lerp, random, smooth, wander, type V2 } from './math.ts';
 import { Rip, type RipTarget } from './rip.ts';
 import { Scrap, type Roll, type ScrapData } from './scrap.ts';
+import { layerOf, sheetOf, TUCK, Yank, YEARS } from './yank.ts';
 
 export interface SavedRip {
   s: number;
@@ -58,6 +62,10 @@ export interface WorldEvents {
   onSnap: () => void;
   onDetach: (scrap: ScrapData) => void;
   onLand: () => void;
+  /** Сорвали всю стену: по куску от каждого года остаётся посетителю. */
+  onYank: (pieces: readonly ScrapData[]) => void;
+  /** Стена голая, пора клеить этот год. */
+  onBare: () => void;
   onChange: () => void;
   /** Сцене есть что дорисовать, даже если посетитель ничего не трогал. */
   onWake: () => void;
@@ -79,6 +87,12 @@ interface Hover {
 
 const IDENT = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const MAX_SCRAPS = 26;
+/** Щель между афишами, как в шейдере стены. */
+const SEAM = 0.012;
+/** С какого расстояния до угла рука берёт всю стопку, метры. */
+const CORNER = 0.34;
+/** Года, которые первыми открываются под сгибом. */
+const AHEAD = [5, 6] as const;
 /** Доля интро, пока щётка идёт снизу вверх с клеем. Остальное время она гонит лист вниз. */
 const GLUE = 0.27;
 const SWAP_TIME = 0.82;
@@ -88,7 +102,7 @@ const GUST = 0.24;
 export class World {
   private readonly gl: WebGL2RenderingContext;
   private readonly programs: Record<
-    'wall' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
+    'wall' | 'light' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
     Program
   >;
   private readonly quad: Grid;
@@ -121,6 +135,22 @@ export class World {
   private density = 1;
   private quiet = 0;
   private film: Film | null = null;
+  private board: Board | null = null;
+  /** Как лежала бумага, когда стену под ней рисовали в последний раз. */
+  private shown = {
+    folds: [] as number[],
+    hover: null as Hover | null,
+    ticket: 0,
+    pull: [] as number[],
+    T: [1, 0] as V2,
+  };
+  private yank: Yank | null = null;
+  /** Рывок без руки: сколько секунд угол уже едет сам. */
+  private pullAlone = -1;
+  private readonly trophies: ScrapData[] = [];
+  /** Рука уже поняла, что бумага рвётся: угол больше не зовёт. */
+  private taught = false;
+  private beckon = 0;
 
   private goal = 0;
   private stage = 0;
@@ -173,7 +203,8 @@ export class World {
     if (!gl) throw new Error('no webgl2');
     this.gl = gl;
     this.programs = {
-      wall: new Program(gl, QUAD_VERT, WALL_FRAG),
+      wall: new Program(gl, PATCH_VERT, WALL_FRAG),
+      light: new Program(gl, QUAD_VERT, LIGHT_FRAG),
       left: new Program(gl, QUAD_VERT, LEFT_FRAG),
       rags: new Program(gl, QUAD_VERT, RAGS_FRAG),
       paper: new Program(gl, PAPER_VERT, PAPER_FRAG),
@@ -236,6 +267,8 @@ export class World {
     this.canvas.height = Math.round(l.vh * this.dpr);
     this.film?.dispose();
     this.film = new Film(gl, this.canvas.width, this.canvas.height);
+    this.board?.dispose();
+    this.board = new Board(gl, this.canvas.width, this.canvas.height);
     this.shadowSize = [Math.max(2, Math.round(l.vw / 2.2)), Math.max(2, Math.round(l.vh / 2.2))];
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
     gl.texImage2D(
@@ -276,6 +309,7 @@ export class World {
     this.hanging.length = 0;
     this.scraps.length = 0;
     this.rip = null;
+    this.yank = null;
     this.near = -1;
     this.posters.setFormat(format, l.ppm * 2 * this.dpr, this.scratch);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scratch);
@@ -328,6 +362,12 @@ export class World {
   loadFirst(sheets: readonly number[]): Promise<void> {
     return this.posters.show(sheets, true);
   }
+  /** Всё, что понадобится рывку через девять лет. Готовим, пока рука отдыхает. */
+  getReady(): void {
+    if (this.o.still || this.sheet !== 0) return;
+    this.posters.hoard(AHEAD);
+    void this.loadBrush().catch(() => undefined);
+  }
   /** Маленькие оттиски всей стены, начиная с того места, где стоит посетитель. */
   loadRest(): Promise<void> {
     const n = SHEETS.length;
@@ -338,12 +378,12 @@ export class World {
     return `${this.o.base}posters/${lang}/`;
   }
   /** Полосы с новым языком ложатся поверх листа, который сейчас перед глазами. */
-  async setLang(lang: string, ready: () => void): Promise<void> {
+  async setLang(lang: string, ready: () => Promise<void>): Promise<void> {
     this.settle();
     const sheet = this.sheet,
       folder = this.folder(lang),
       slot = await this.posters.prepare(folder, sheet);
-    ready();
+    await ready();
     if (slot < 0 || this.o.still || this.tearT() > 0) {
       this.swap = { sheet, slot, t: 1, folder };
       this.settle();
@@ -378,6 +418,7 @@ export class World {
       'data' in src
         ? tileTexture(this.gl, new ImageData(new Uint8ClampedArray(src.data), src.w, src.h))
         : tileTexture(this.gl, src);
+    this.board?.spoil();
     this.dirty = true;
   }
 
@@ -410,6 +451,7 @@ export class World {
       this.tearT() < 0.004 &&
       this.paste === null &&
       this.gust === null &&
+      this.yank === null &&
       Math.abs(this.goal - this.stage) < 0.4
     );
   }
@@ -510,8 +552,19 @@ export class World {
     return p === q ? null : { p, T };
   }
 
+  /** Угол главной афиши, за который тянут всю стену: сверху справа, на телефоне снизу под пальцем. */
+  private corner(): V2 {
+    const l = this.layout;
+    return [l?.hw ?? 1, l?.portrait ? -1 : 1];
+  }
+  private atCorner(q: V2): boolean {
+    const [x, y] = this.corner();
+    return this.sheet === 0 && !this.o.still && Math.hypot(q[0] - x, q[1] - y) < CORNER;
+  }
+
   point(x: number, y: number): void {
     this.pointer = this.toWall(x, y);
+    if (this.yank) this.yank.finger = this.pointer;
     if (this.rip && !this.auto) this.rip.finger = this.pointer;
     this.dirty = true;
   }
@@ -543,8 +596,17 @@ export class World {
         return true;
       }
     }
+    if (this.atCorner(q)) {
+      this.hover = null;
+      this.taught = true;
+      this.yank = new Yank(this.corner(), q, hw, ++this.order % 97);
+      // Два ближайших года под сгибом видны крупно, поэтому и лежать они должны крупно.
+      void this.posters.show([0, 1, ...AHEAD]);
+      return true;
+    }
     const t = this.target(q);
     if (!t) return false;
+    this.taught = true;
     const edge = this.edgeNear(q, t, 0.16);
     this.hover = null;
     this.rip = new Rip(
@@ -562,17 +624,28 @@ export class World {
     return true;
   }
   drop(): void {
+    this.yank?.release();
     if (this.auto) return;
     this.rip?.release();
   }
   get holding(): boolean {
-    return this.rip?.phase === 'held';
+    return this.rip?.phase === 'held' || this.yank?.phase === 'held';
   }
 
   /** Тот же разрыв без мыши: рука идёт по готовой дорожке. */
   tearByItself(): boolean {
     const l = this.layout;
     if (!this.calm || this.rip || !l || !this.holes) return false;
+    this.taught = true;
+    // Одну полосу уже сорвали: второе нажатие рвёт всё.
+    if (this.sheet === 0 && !this.o.still && this.saved.some((r) => r.s === 0)) {
+      const c = this.corner();
+      this.yank = new Yank(c, c, l.hw, ++this.order % 97);
+      this.pullAlone = 0;
+      void this.posters.show([0, 1, ...AHEAD]);
+      this.dirty = true;
+      return true;
+    }
     const R = random(++this.order * 7919 + this.saved.length * 13);
     for (let k = 0; k < 24; k++) {
       const x = (R() * 1.7 - 0.85) * l.hw,
@@ -641,6 +714,101 @@ export class World {
     for (const f of this.hanging) f.update(dt, this.time);
   }
 
+  private stepYank(dt: number): void {
+    const y = this.yank,
+      l = this.layout;
+    if (!y || !l) return;
+    if (this.pullAlone >= 0 && y.phase === 'held') {
+      this.pullAlone += dt;
+      const u = clamp(this.pullAlone / 0.6) ** 2 * y.reach * 0.7,
+        d = Yank.inward(y.corner, l.hw);
+      y.finger = [y.corner[0] + d[0] * u, y.corner[1] + d[1] * u];
+    }
+    const was = y.phase;
+    for (const layer of y.update(dt)) this.shed(y, layer, l);
+    this.o.events.onSpeed(y.speed);
+    if (was === 'held' && y.phase === 'run') {
+      this.o.events.onSnap();
+      // Дырам и висящим лоскутам больше не на чем держаться.
+      this.hanging.length = 0;
+    }
+    if (y.phase !== 'done') return;
+    this.pullAlone = -1;
+    this.yank = null;
+    this.o.events.onSpeed(0);
+    void this.posters.show(around(this.near));
+    if (!y.gone[0]) return;
+    this.holes?.clear();
+    this.saved = [];
+    this.paste = 0;
+    this.o.events.onYank(this.trophies.splice(0));
+    this.o.events.onChange();
+    this.o.events.onBare();
+  }
+
+  /** Слой слетел: сам лист летит на зрителя, а клочок от него падает на тротуар. */
+  private shed(y: Yank, layer: number, l: Layout): void {
+    const sheet = sheetOf(layer),
+      { T, corner } = y,
+      roll: Roll = {
+        T,
+        c: y.pull[layer] ?? 0,
+        r: y.radius(layer),
+        th: y.angle[layer] ?? 1.4,
+        anchor: corner,
+        span: 0,
+        ripple: 0,
+      };
+    const R = random(this.order * 31 + layer * 97);
+    this.scraps.push(
+      new Scrap(
+        { sheet, pts: [], hand: false, seed: Math.floor(R() * 9e4) },
+        roll,
+        GROUND,
+        l.view,
+        this.order++,
+        [0, 0],
+        l.hw,
+      ),
+    );
+    const x = (R() * 1.5 - 0.75) * l.hw,
+      v = R() * 1.2 - 0.5,
+      a = R() * 6.28,
+      r = 0.1 + R() * 0.08;
+    const data: ScrapData = {
+      sheet,
+      pts: [0, 1, 2, 3].map((j) => [
+        x + Math.cos(a + R() * 0.7) * j * r * 0.75,
+        v + Math.sin(a + R() * 0.7) * j * r * 0.75,
+        r * (j === 3 ? 0.4 : 0.8 + R() * 0.4),
+      ]),
+      hand: true,
+      seed: Math.floor(R() * 9e4),
+    };
+    const at = x * T[0] + v * T[1];
+    this.scraps.push(
+      new Scrap(
+        data,
+        { T, c: at + 0.1, r: 0.1, th: 1.3, anchor: [0, 0], span: 0, ripple: 0 },
+        GROUND,
+        l.view,
+        this.order++,
+        [T[0] * 2, T[1] * 1.4],
+      ),
+    );
+    this.trophies.push(data);
+    this.trim();
+    if (layer % 2 === 0) this.o.events.onSnap();
+  }
+
+  private trim(): void {
+    while (this.scraps.length > MAX_SCRAPS) {
+      const i = this.scraps.findIndex((q) => q.rest);
+      if (i < 0) break;
+      this.scraps.splice(i, 1);
+    }
+  }
+
   private detach(r: Rip): void {
     const l = this.layout;
     this.rip = null;
@@ -659,11 +827,7 @@ export class World {
     ]);
     s.prev = r.prev;
     this.scraps.push(s);
-    while (this.scraps.length > MAX_SCRAPS) {
-      const i = this.scraps.findIndex((q) => q.rest);
-      if (i < 0) break;
-      this.scraps.splice(i, 1);
-    }
+    this.trim();
     this.saved.push({ s: data.sheet, p: data.pts, a: r.target.above });
     this.o.events.onDetach(data);
     this.o.events.onChange();
@@ -738,9 +902,6 @@ export class World {
     if (t === null) {
       this.paste = null;
       this.wet = 1;
-      // Щётка больше не понадобится.
-      this.gl.deleteTexture(this.brush);
-      this.brush = null;
     } else this.paste = t;
     this.dirty = true;
   }
@@ -761,6 +922,8 @@ export class World {
     this.paste = was;
     this.draw();
     gl.disable(gl.SCISSOR_TEST);
+    // Нарисован один пиксель, а не стена.
+    this.board?.spoil();
     this.dirty = true;
   }
 
@@ -780,7 +943,10 @@ export class World {
     }
     const cutting = this.holes?.step() ?? false;
     const from = this.stage;
-    if (still) {
+    if (this.yank || this.paste !== null) {
+      // Пока стену срывают и клеят, прокрутка подождёт: лист под рукой не должен смениться.
+      this.stage = 0;
+    } else if (still) {
       const to = Math.round(this.goal - 0.2);
       if (to !== this.cross.to) this.cross = { from: this.cross.to, to, t: 0 };
       this.cross.t = Math.min(1, this.cross.t + dt / 0.2);
@@ -796,6 +962,7 @@ export class World {
     const moving = Math.abs(this.stage - from) > 1e-5 || this.cross.t < 1;
     this.stepHover(dt);
     this.stepRip(dt);
+    this.stepYank(dt);
     // Сначала рука, потом сеть: если в этом кадре резали дыру, афиша подождёт следующего.
     const filling = this.posters.step(dt, this.holes?.yields() ?? true);
     let flying = false;
@@ -830,11 +997,14 @@ export class World {
           (p ? clamp(p[0] / this.layout.view, -1, 1) : 0) * 0.2,
           0.3 + (p ? clamp(p[1], -1, 1) : 0) * 0.08,
         ];
-    this.eye = [chase(this.eye[0], aim[0], 3.2, dt), chase(this.eye[1], aim[1], 3.2, dt)];
+    const [ex, ey] = this.eye;
+    this.eye = [chase(ex, aim[0], 3.2, dt), chase(ey, aim[1], 3.2, dt)];
+    if (Math.hypot(this.eye[0] - ex, this.eye[1] - ey) > 2e-5) this.dirty = true;
     const loud =
       moving ||
       flying ||
       this.rip !== null ||
+      this.yank !== null ||
       this.paste !== null ||
       this.gust !== null ||
       this.swap !== null;
@@ -843,7 +1013,16 @@ export class World {
     // Наведение плотность не трогает. Полная возвращается после долгого покоя и ползёт, а не щёлкает.
     if (loud) this.density = Math.max(this.sharp, this.density - dt * 1.4);
     else if (this.quiet > 2.5) this.density = Math.min(1, this.density + dt * 0.5);
-    if (still && !active && !this.dirty) return false;
+    // Днём по стене ходят тени веток, ночью проезжают фары. Когда не движется совсем ничего, кадр уже готов.
+    const alive =
+      !still &&
+      (this.light.leaves > 0.001 ||
+        this.walker.v !== 0 ||
+        this.car.t < 1 ||
+        this.hanging.length > 0 ||
+        this.tearT() > 0 ||
+        this.sheet === TICKETS);
+    if (!active && !alive && !this.dirty && !this.board?.pending) return false;
     this.dirty = false;
     this.draw();
     return active;
@@ -853,7 +1032,21 @@ export class World {
     const q = this.pointer,
       h = this.hover;
     let want: Hover | null = null;
-    if (q && this.calm && !this.rip && !this.o.still) {
+    const c = this.corner(),
+      T = Yank.inward(c, this.layout?.hw ?? 1);
+    if (this.o.still || !this.calm || this.rip || this.sheet !== 0) this.beckon = 0;
+    else if (q && this.atCorner(q)) {
+      // Угол поднимается весь: видно, что под ним стопка и что держится она слабо.
+      const d = Math.hypot(q[0] - c[0], q[1] - c[1]);
+      want = { p: c, T, sheet: 0, lift: 0.13 + 0.11 * (1 - d / CORNER) };
+    } else if (!this.taught) {
+      // Пока никто не потянул, угол изредка поддувает ветром.
+      this.beckon += dt;
+      const u = (this.beckon % 4.2) - 1.6;
+      if (u > 0 && u < 1.1)
+        want = { p: c, T, sheet: 0, lift: 0.17 * Math.sin((u / 1.1) * Math.PI) ** 2 };
+    }
+    if (!want && q && this.calm && !this.rip && !this.o.still) {
       const t = this.target(q);
       const e =
         t && t.above.length === 0 && t.sheet === this.sheet ? this.edgeNear(q, t, 0.34) : null;
@@ -964,8 +1157,8 @@ export class World {
   }
 
   private draw(): void {
-    const { gl, layout: l, holes, film } = this;
-    if (!l || !holes || !film) return;
+    const { gl, layout: l, holes, film, board } = this;
+    if (!l || !holes || !film || !board) return;
     const cur = this.sheet,
       t = this.o.still ? 0 : this.tearT();
     const intro = this.paste,
@@ -983,7 +1176,8 @@ export class World {
       lay !== null || cur === LAST_YEAR ? patternFor(LAST_YEAR, l.view) : patternFor(cur, l.view);
     const box = [-l.view, l.bottom, l.view, l.top] as const;
     const folds = pieces.map((p) => foldAt(p, lay ?? t, box, pasting));
-    const tearing = t > 0 || lay !== null;
+    const yank = this.yank,
+      tearing = t > 0 || lay !== null;
 
     // Стопка сверху вниз: лист и состояние (0 цел, 1 снят, 2 рвётся, 3 клеится).
     const rows: [number, number][] = [];
@@ -998,6 +1192,7 @@ export class World {
       const last = i === LAST_YEAR;
       // Новую афишу клеят на ободранную стену: старой даты в первом кадре быть не должно.
       if (intro !== null) add(i, 1);
+      else if (yank) add(i, yank.state(i));
       else if (last && cur >= LAST_YEAR) add(i, cur === BARE ? 1 : cur === NOTES && t > 0 ? 2 : 0);
       else add(i, i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
     }
@@ -1042,6 +1237,7 @@ export class World {
       );
     };
     const loose = (pass: number): void => {
+      if (yank && pass !== 2) this.paperYank(pass, yank);
       if (this.hover && pass !== 2) this.paperHover(pass, this.hover);
       for (const f of this.hanging)
         if (this.shows(f) && !(tearing && f.target.sheet === cur)) this.paperRip(pass, f);
@@ -1062,104 +1258,285 @@ export class World {
     this.mapRags(common, rows);
     paper.use();
 
-    // 1. Тени бумаги на стене.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
-    gl.viewport(0, 0, ...this.shadowSize);
-    gl.clearColor(0, 0, 0, 1);
-    gl.disable(gl.DEPTH_TEST);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendEquation(gl.MAX);
-    sheets(1);
-    loose(1);
     const brushAt = intro !== null && this.brush ? this.brushPose(intro, folds[0] ?? 0) : null;
-    if (brushAt) this.sprite(common, brushAt, true);
-    gl.blendEquation(gl.FUNC_ADD);
-    gl.disable(gl.BLEND);
+    const inAir =
+      tearing ||
+      yank !== null ||
+      this.hover !== null ||
+      this.rip !== null ||
+      this.hanging.length > 0 ||
+      this.stubScraps.length > 0 ||
+      cur === TICKETS ||
+      this.scraps.some((q) => !q.rest);
 
-    // 2. Стена и тротуар.
-    const { width: cw, height: ch } = this.canvas,
-      scale = this.density,
-      fw = Math.round(cw * scale),
-      fh = Math.round(ch * scale);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, film.target);
-    gl.viewport(0, 0, fw, fh);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const wall = this.programs.wall;
-    wall.use();
-    wall.setAll(common);
-    wall.setAll(pieceU);
-    this.bind(5, gl.TEXTURE_2D, this.ply);
-    this.bind(6, gl.TEXTURE_2D, this.pave);
-    this.bind(7, gl.TEXTURE_2D, this.shadowTex);
-    this.bind(8, gl.TEXTURE_2D, this.ticket);
-    this.bind(12, gl.TEXTURE_2D, this.rags);
-    const spot = l.portrait ? TICKET_SPOT.port : TICKET_SPOT.land,
-      tw = spot.w * l.hw;
-    const h = this.hover,
-      x = this.cross;
-    wall.setAll({
-      uDpr: this.dpr * scale,
-      uLod: this.posters.lod(l.ppm * 2 * this.dpr * scale),
-      uRags: 12,
-      uCount: rows.length,
-      uSheet: sheet,
-      uJit: jit,
-      uAir:
-        tearing ||
-        this.hover ||
-        this.rip ||
-        this.hanging.length ||
-        this.stubScraps.length ||
-        cur === TICKETS ||
-        this.scraps.some((q) => !q.rest)
-          ? 1
-          : 0,
-      uPly: 5,
-      uPave: 6,
-      uShadow: 7,
-      uTicket: 8,
-      uTicketRect: [(spot.x * 2 - 1) * l.hw, 1 - spot.y * 2, tw, tw * TICKET_RATIO],
-      uTicketRot: [spot.r, this.ticketOn],
-      uStubs: this.stubs | (cur === TICKETS && t === 0 ? 63 : 0),
-      uHover: h
-        ? [h.p[0], h.p[1], 0.36, h.lift, h.T[0], h.T[1], 0, h.sheet]
-        : [0, 0, 0, 0, 0, 0, 0, -9],
-      uCross: this.o.still && x.t < 1 && x.from < x.to ? [x.to, x.from, 1 - x.t, 0] : [0, 0, 0, 0],
-      // Лист, сила блеска, докуда дошёл клей, сколько складок ещё не разглажено.
-      uWet:
-        intro !== null
-          ? [folds[0] ?? 0, 1, lerp(-1.3, 1.5, clamp(intro / GLUE)), 1]
-          : [-1.05 - (1 - this.wet) * 3, this.wet, -9, this.wet],
-      uSwap: this.swap
-        ? [this.swap.sheet, this.swap.slot, this.swap.t, l.portrait ? 7 : 5]
-        : [-9, 0, 0, 1],
-    });
-    this.quad.draw();
-
-    // 3. Бумага в воздухе и на тротуаре.
-    gl.enable(gl.DEPTH_TEST);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    paper.use();
-    gl.depthMask(false);
-    for (const s of this.scraps) this.paperScrap(2, s);
-    gl.depthMask(true);
-    loose(0);
-    sheets(0);
-    if (brushAt) {
+    // 1. Тени бумаги на стене.
+    if (inAir) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
+      gl.viewport(0, 0, ...this.shadowSize);
+      gl.clearColor(0, 0, 0, 1);
       gl.disable(gl.DEPTH_TEST);
-      this.sprite(common, brushAt, false);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendEquation(gl.MAX);
+      sheets(1);
+      loose(1);
+      if (brushAt) this.sprite(common, brushAt, true);
+      gl.blendEquation(gl.FUNC_ADD);
     }
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    film.resolve(fw, fh);
+
+    // 2. Сама стена: переписываем только те места, где с прошлого кадра что-то сдвинулось.
+    this.renew({ rows, folds, pieces, tearing, common, pieceU, intro, cur, t });
+
+    // 3. Бумага в воздухе и на тротуаре. Сглаживание нужно только ей.
+    const { width: cw, height: ch } = this.canvas,
+      fw = Math.round(cw * this.density),
+      fh = Math.round(ch * this.density),
+      layer = inAir || this.scraps.length > 0;
+    if (layer) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, film.target);
+      gl.viewport(0, 0, fw, fh);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      paper.use();
+      gl.depthMask(false);
+      for (const s of this.scraps) if (!s.whole) this.paperScrap(2, s);
+      gl.depthMask(true);
+      loose(0);
+      sheets(0);
+      gl.disable(gl.DEPTH_TEST);
+      if (brushAt) this.sprite(common, brushAt, false);
+      gl.disable(gl.BLEND);
+      film.resolve(fw, fh);
+    }
+
+    // 4. Свет на стене и поверх него слой бумаги.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, cw, ch);
+    const light = this.programs.light;
+    light.use();
+    light.setAll(common);
+    this.bind(5, gl.TEXTURE_2D, board.paint);
+    this.bind(8, gl.TEXTURE_2D, board.body);
+    this.bind(6, gl.TEXTURE_2D, this.pave);
+    this.bind(7, gl.TEXTURE_2D, this.shadowTex);
+    light.setAll({
+      uDpr: this.dpr,
+      uAir: inAir ? 1 : 0,
+      uPaint: 5,
+      uBody: 8,
+      uPave: 6,
+      uShadow: 7,
+    });
+    this.quad.draw();
+    if (!layer) return;
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     this.bind(11, gl.TEXTURE_2D, film.texture);
     const p = this.programs.scale;
     p.use();
     p.setAll({ uFrame: 11, uPart: [fw / cw, fh / ch, 1 / cw, 1 / ch] });
     this.quad.draw();
+    gl.disable(gl.BLEND);
+  }
+
+  /** Обновляет готовую стену. Лист, который никто не трогает, второй раз не считается. */
+  private renew(f: {
+    rows: readonly [number, number][];
+    folds: readonly number[];
+    pieces: readonly Piece[];
+    tearing: boolean;
+    common: Record<string, Uniform>;
+    pieceU: Record<string, Uniform>;
+    intro: number | null;
+    cur: number;
+    t: number;
+  }): void {
+    const { gl, layout: l, holes, board, posters, shown } = this;
+    if (!l || !holes || !board) return;
+    const { rows, folds, pieces, tearing, intro, cur, t } = f,
+      yank = this.yank,
+      x = this.cross,
+      swap = this.swap,
+      crossing = this.o.still && x.t < 1 && x.from < x.to,
+      stubs = this.stubs | (cur === TICKETS && t === 0 ? 63 : 0);
+
+    // Листы, на которые смотрят прямо сейчас, и те, что выглядывают из-под них миллиметром.
+    const seen: number[] = [],
+      hidden: number[] = [];
+    let deep = false;
+    for (const [s, state] of [...rows, [BARE, 0] as const]) {
+      (deep ? hidden : seen).push(posters.slot[s] ?? -1, posters.sharp[s] ?? 0);
+      if (state === 0 && !holes.torn(s)) deep = true;
+    }
+    board.watch(
+      [
+        cur,
+        tearing ? 1 : 0,
+        stubs,
+        intro ?? -1,
+        this.gust ?? -1,
+        swap ? swap.t : -1,
+        crossing ? x.t : -1,
+        yank ? 1 : 0,
+        ...(yank ? [] : rows.flat()),
+        ...seen,
+      ],
+      [posters.poured, rows[0]?.[1] === 1 ? 0 : this.wet, ...hidden],
+    );
+    if (tearing)
+      pieces.forEach((p, i) => {
+        const a = shown.folds[i] ?? 0,
+          b = folds[i] ?? 0;
+        if (a !== b)
+          board.touch({
+            at: [0, 0],
+            along: [p.dir[0], p.dir[1]],
+            span: [Math.min(a, b) - 0.08, Math.max(a, b) + 0.2, -9, 9],
+          });
+      });
+    if (yank) this.touchYank(yank, l, board);
+    const now = this.hover,
+      was = shown.hover;
+    if (now?.lift !== was?.lift || now?.p[0] !== was?.p[0] || now?.p[1] !== was?.p[1])
+      for (const h of [was, now])
+        if (h) board.touch({ at: h.p, along: h.T, span: [-0.12, h.lift + 0.12, -0.42, 0.42] });
+    const cut = holes.taken();
+    if (cut) board.touch({ at: [0, 0], along: [1, 0], span: cut });
+    const spot = l.portrait ? TICKET_SPOT.port : TICKET_SPOT.land,
+      tw = spot.w * l.hw,
+      ticket = [(spot.x * 2 - 1) * l.hw, 1 - spot.y * 2, tw, tw * TICKET_RATIO] as const;
+    if (this.ticketOn !== shown.ticket) {
+      const r = Math.hypot(ticket[2], ticket[3]) + 0.06;
+      board.touch({ at: [ticket[0], ticket[1]], along: [1, 0], span: [-r, r, -r, r] });
+    }
+    this.shown = {
+      folds: [...folds],
+      hover: now ? { ...now, p: [...now.p], T: [...now.T] } : null,
+      ticket: this.ticketOn,
+      pull: yank ? yank.pull.map((v, i) => (yank.gone[i] ? 99 : v)) : [],
+      T: yank ? [...yank.T] : [1, 0],
+    };
+
+    const patches = board.take(l, GROUND);
+    if (!patches.length) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, board.target);
+    gl.viewport(0, 0, board.w, board.h);
+    const wall = this.programs.wall;
+    wall.use();
+    wall.setAll(f.common);
+    wall.setAll(f.pieceU);
+    this.bind(5, gl.TEXTURE_2D, this.ply);
+    this.bind(8, gl.TEXTURE_2D, this.ticket);
+    this.bind(12, gl.TEXTURE_2D, this.rags);
+    wall.setAll({
+      uDpr: this.dpr,
+      uLod: posters.lod(l.ppm * 2 * this.dpr),
+      uRags: 12,
+      uCount: rows.length,
+      uSheet: this.rowSheet,
+      uJit: this.rowJit,
+      uPly: 5,
+      uTicket: 8,
+      uTicketRect: ticket,
+      uTicketRot: [spot.r, this.ticketOn],
+      uYank: yank ? [...yank.T, yank.lag, 1] : [0, 0, 0, 0],
+      uYankAt: yank ? [...yank.corner, yank.phase === 'held' ? 1 : 0.4, 0] : [0, 0, 0, 0],
+      uPull: this.pulls(),
+      uStubs: stubs,
+      uHover: now
+        ? [now.p[0], now.p[1], 0.36, now.lift, now.T[0], now.T[1], 0, now.sheet]
+        : [0, 0, 0, 0, 0, 0, 0, -9],
+      uCross: crossing ? [x.to, x.from, 1 - x.t, 0] : [0, 0, 0, 0],
+      // Лист, сила блеска, докуда дошёл клей, сколько складок ещё не разглажено.
+      uWet:
+        intro !== null
+          ? [folds[0] ?? 0, 1, lerp(-1.3, 1.5, clamp(intro / GLUE)), 1]
+          : [-1.05 - (1 - this.wet) * 3, this.wet, -9, this.wet],
+      uSwap: swap ? [swap.sheet, swap.slot, swap.t, l.portrait ? 7 : 5] : [-9, 0, 0, 1],
+    });
+    for (const p of patches) {
+      wall.setAll({ uPatch: [...p.at, ...p.along], uSpan: p.span });
+      this.quad.draw();
+    }
+  }
+
+  /** Линия отрыва для каждого листа. Программа этого года чуть выглядывает из-под главной афиши. */
+  private pulls(): number[] {
+    const y = this.yank;
+    return Array.from({ length: MAX_SHEETS }, (_, s) =>
+      y && s <= LAST_YEAR ? (y.pull[layerOf(s)] ?? 0) - (s > 0 && s < 5 ? s * TUCK : 0) : 0,
+    );
+  }
+
+  /** Во время рывка меняется только полоса между прежними и новыми линиями отрыва. */
+  private touchYank(y: Yank, l: Layout, board: Board): void {
+    const { pull: was, T } = this.shown;
+    // Рука повернула рывок: дальний край линии сдвинулся сильнее ближнего.
+    const swing = Math.hypot(y.T[0] - T[0], y.T[1] - T[1]) * (was.length ? 2.2 : 0);
+    let lo = Infinity,
+      hi = -Infinity;
+    for (let i = 0; i < YEARS; i++) {
+      const a = was[i] ?? 0,
+        b = y.gone[i] ? 99 : (y.pull[i] ?? 0);
+      if (a === b && !swing) continue;
+      lo = Math.min(lo, a, b);
+      hi = Math.max(hi, a, b);
+    }
+    if (lo > hi) return;
+    for (let k = -this.sides(l); k <= this.sides(l); k++) {
+      const lag = k ? y.lag : 0;
+      if (hi < lag) continue;
+      board.touch({
+        at: [y.corner[0] + k * (l.hw * 2 + SEAM), y.corner[1]],
+        along: y.T,
+        span: [lo - lag - 0.12 - swing, Math.min(hi, 9) - lag + 0.2 + swing, -9, 9],
+      });
+    }
+  }
+  /** Сколько соседних афиш видно с каждой стороны. */
+  private sides(l: Layout): number {
+    return Math.ceil(Math.max(0, l.view - l.hw) / (l.hw * 2 + SEAM));
+  }
+
+  private paperYank(pass: number, y: Yank): void {
+    const l = this.layout;
+    if (!l) return;
+    for (let i = 0; i < YEARS; i++) {
+      // Пока держит рука, загнут только верхний лист: нижние рвутся вместе с ним одной пачкой.
+      if (y.gone[i] || (i > 0 && y.phase !== 'run')) continue;
+      for (let k = -this.sides(l); k <= this.sides(l); k++) {
+        const at = k * (l.hw * 2 + SEAM),
+          c = (y.pull[i] ?? 0) - (k ? y.lag : 0);
+        if (c <= 0.002) continue;
+        this.paperBase(
+          pass,
+          sheetOf(i),
+          {
+            T: y.T,
+            c,
+            r: y.radius(i),
+            th: y.angle[i] ?? 1,
+            anchor: [y.corner[0] + at, y.corner[1]],
+            span: 0,
+            ripple: 0.05,
+          },
+          0.003 + i * 0.002,
+        );
+        this.programs.paper.setAll({
+          uMode: 0,
+          uPiece: 0,
+          uLeftOn: 1,
+          uThin: 0.16 + y.glow * 0.3,
+          uRect: [at - l.hw, -1, l.hw * 2, 2],
+        });
+        this.fine.draw();
+      }
+    }
   }
 
   private mapRags(common: Record<string, Uniform>, rows: readonly [number, number][]): void {
@@ -1235,6 +1612,7 @@ export class World {
       uPoseT: [0, 0, 0],
       uPose: [0, 0, 0, 0],
       uFly: 0,
+      uThin: 0.09,
       uFade: 1,
       uPrev: -1,
       uAbove: [-1, -1, -1, -1],
@@ -1353,7 +1731,8 @@ export class World {
       roll.anchor = s.center;
     }
     this.paperBase(pass, s.data.sheet, roll, 0.003);
-    if (stub >= 0) this.programs.paper.setAll({ uMode: 2, uStubBox: this.stubBox(stub) });
+    if (s.whole) this.programs.paper.setAll({ uMode: 0, uPiece: 0, uLeftOn: 1 });
+    else if (stub >= 0) this.programs.paper.setAll({ uMode: 2, uStubBox: this.stubBox(stub) });
     else this.strokes(s.data.pts);
     const e = s.free * s.free * (3 - 2 * s.free),
       down = s.rest ? 1 : smooth(GROUND + 0.5, GROUND, s.p[1]);
@@ -1362,11 +1741,12 @@ export class World {
       uPoseT: s.p,
       uPose: [e, s.bend, s.bendDir, s.twist * lerp(1, 0.3, down)],
       uFly: 1,
+      uThin: s.whole ? 0.5 : 0.09,
       uFade: clamp(s.fade),
       uPrev: s.prev,
       uRect: s.rect,
     });
-    this.coarse.draw();
+    (s.whole ? this.fine : this.coarse).draw();
   }
 
   dispose(): void {

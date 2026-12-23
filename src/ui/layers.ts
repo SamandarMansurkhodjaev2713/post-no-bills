@@ -39,6 +39,9 @@ export class Layers {
   private readonly speed: number[] = new Array<number>(LAYERS).fill(0);
   private lifted = -1;
   private lit: unknown = null;
+  /** Для какой раскладки всё уже измерено и какая афиша напечатана на листе. */
+  private fitted = '';
+  private printed = '';
   /** Пока лист едет, стена под ним стоит: рисовать обе бумаги сразу незачем. */
   moving = false;
 
@@ -88,8 +91,9 @@ export class Layers {
       void sound.toggle().then(() => this.relabel());
     });
     addEventListener('resize', () => {
+      this.fitted = '';
       if (!this.open) return;
-      this.measure();
+      this.fit();
       this.moving = true;
     });
   }
@@ -100,6 +104,7 @@ export class Layers {
     if (!b) return;
     b.setAttribute('aria-pressed', String(this.sound.on));
     b.textContent = (this.sound.on ? b.dataset.off : b.dataset.on) ?? '';
+    this.fitted = '';
   }
 
   /** Второй контекст собираем в простое, до первого нажатия. Не вышло, полосы закрасит страница. */
@@ -112,6 +117,7 @@ export class Layers {
       this.peel = p;
       this.box?.classList.add('paper');
       if (this.box) this.box.hidden = false;
+      this.fit();
     } catch (e) {
       if (import.meta.env.DEV) console.warn(e);
     }
@@ -138,14 +144,26 @@ export class Layers {
     }
   }
 
-  /** Раскладку читаем один раз на открытие. */
+  /** Меряем и печатаем заранее, когда рука отдыхает. К нажатию остаётся только завернуть лист. */
+  fit(): void {
+    if (!this.box) return;
+    const key = `${innerWidth}x${innerHeight}`;
+    if (key !== this.fitted) {
+      this.fitted = key;
+      this.printed = '';
+      this.measure();
+    }
+    this.press();
+  }
+
   private measure(): void {
     const { box, peel } = this;
     if (!box) return;
     const w = box.clientWidth,
       h = box.clientHeight;
     this.rest = this.links.map((a) => a.offsetWidth / Math.SQRT2);
-    const nav = box.querySelector('.layers__side')?.getBoundingClientRect(),
+    // Берём место в вёрстке, а не на экране: на экране пункты могли уехать вместе с листом.
+    const nav = box.querySelector<HTMLElement>('.layers__side'),
       c = this.rest[0] ?? 0;
     if (!peel || !nav) return;
     // Изнанка обязана накрыть все пункты, поэтому лист берём с запасом за углом стены.
@@ -156,20 +174,26 @@ export class Layers {
     };
     peel.reach = Math.max(
       20,
-      need(0, nav.top - 24),
-      need(nav.right + 40, h + 20),
+      need(0, nav.offsetTop - 24),
+      need(nav.offsetLeft + nav.offsetWidth + 40, h + 20),
       need(0, h + 20) + 30,
     );
     peel.size(w, h);
-    const { base, lang, frame } = this.page(),
+  }
+
+  /** На обороте заворачивают ту афишу, перед которой стоят. */
+  private press(): void {
+    const { peel } = this,
+      { base, lang, frame } = this.page(),
       r = frame.getBoundingClientRect(),
-      size = r.width < r.height ? 'port' : 'land';
-    void peel
-      .show(`${base}posters/${lang}/${size}-s/${SHEETS[this.world.sheet] ?? 'hero'}.webp`, r)
-      .then(() => {
-        this.lit = null;
-        this.stir();
-      });
+      size = r.width < r.height ? 'port' : 'land',
+      url = `${base}posters/${lang}/${size}-s/${SHEETS[this.world.sheet] ?? 'hero'}.webp`;
+    if (!peel || url === this.printed) return;
+    this.printed = url;
+    void peel.show(url, r).then(() => {
+      this.lit = null;
+      this.stir();
+    });
   }
 
   private show(): void {
@@ -186,7 +210,7 @@ export class Layers {
       this.shut = false;
       box.hidden = false;
       box.classList.remove('shut');
-      this.measure();
+      this.fit();
     }
     if (this.still) this.at = [...this.rest];
     this.sound.snap();

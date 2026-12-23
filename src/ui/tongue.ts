@@ -1,20 +1,26 @@
+import { breath } from '../breath.ts';
 import type { Lang } from '../content/types.ts';
 import { saveLang } from '../store.ts';
 
 interface Host {
   /** Что видно и переклеивается по кусочкам. */
   scraps: string;
+  /** Чего сейчас не видно: эти слова меняются следом, по куску за задачу. */
+  later?: string;
   /** Готовит сцену и зовёт swap, когда ей пора менять текст страницы. */
-  play: (to: Lang, swap: () => void) => Promise<void>;
+  play: (to: Lang, swap: () => Promise<void>) => Promise<void>;
   /** Текст уже новый: всё, что писал скрипт, надо написать заново. */
   after: (to: Lang) => void;
+  /** Скрытое тоже переведено. */
+  done?: () => void;
 }
 
 const root = document.documentElement;
 const COPIED = ['lang', 'hreflang', 'href', 'aria-label', 'alt', 'src', 'srcset', 'content'];
 
 /** Обе страницы собраны одним шаблоном, поэтому узлы совпадают один к одному: меняем слова, а не узлы. */
-function graft(a: Node, b: Node): void {
+function graft(a: Node, b: Node, skip: readonly Node[] = []): void {
+  if (skip.includes(a)) return;
   if (a instanceof Text && b instanceof Text) {
     if (a.data !== b.data) a.data = b.data;
     return;
@@ -25,16 +31,23 @@ function graft(a: Node, b: Node): void {
   for (const { name, value } of b.attributes)
     if ((COPIED.includes(name) || name.startsWith('data-')) && a.getAttribute(name) !== value)
       a.setAttribute(name, value);
-  if (a.childNodes.length === b.childNodes.length)
-    a.childNodes.forEach((n, i) => {
+  // Слепки старых слов лежат рядом с новыми и к странице не относятся.
+  const kids = [...a.childNodes].filter((n) => !(n instanceof HTMLElement && 'was' in n.dataset));
+  if (kids.length === b.childNodes.length)
+    kids.forEach((n, i) => {
       const m = b.childNodes[i];
-      if (m) graft(n, m);
+      if (m) graft(n, m, skip);
     });
   else a.replaceChildren(...[...b.childNodes].map((n) => document.importNode(n, true)));
 }
 
-/** Поверх старых слов раскатывается полоска бумаги с новыми. */
-function overlay(els: readonly HTMLElement[], swap: () => void): void {
+const frame = (): Promise<unknown> => new Promise(requestAnimationFrame);
+
+/**
+ * Поверх старых слов раскатывается полоска бумаги с новыми. Работа разложена по кадрам: накрыть старое,
+ * сменить слова, начать движение. Каждый кадр по отдельности короткий, и стена за это время не замирает.
+ */
+async function overlay(els: readonly HTMLElement[], steps: readonly (() => void)[]): Promise<void> {
   const seen = els
     .map((e) => ({ e, r: e.getBoundingClientRect() }))
     .filter(
@@ -50,6 +63,7 @@ function overlay(els: readonly HTMLElement[], swap: () => void): void {
   const old = seen.map(({ e, r }) => {
     const g = e.cloneNode(true) as HTMLElement;
     g.removeAttribute('id');
+    g.dataset.was = '';
     g.setAttribute('aria-hidden', 'true');
     g.inert = true;
     Object.assign(g.style, {
@@ -67,29 +81,43 @@ function overlay(els: readonly HTMLElement[], swap: () => void): void {
     return g;
   });
   const was = seen.map(({ e }) => e.textContent);
-  swap();
+  // Старое кладём рядом с новым, чтобы на него действовали те же правила вёрстки.
+  seen.forEach(({ e }, i) => {
+    const g = old[i];
+    if (g) e.after(g);
+    e.style.clipPath = 'inset(100%)';
+  });
+  // Внутри повёрнутой бумаги fixed считается от неё, а не от экрана. Меряем промах один раз и правим.
+  const miss = seen.map(({ r }, i) => {
+    const b = old[i]?.getBoundingClientRect() ?? r;
+    return [r.left - b.left, r.top - b.top] as const;
+  });
+  seen.forEach(({ r }, i) => {
+    const g = old[i],
+      [dx, dy] = miss[i] ?? [0, 0];
+    if (!g || (!dx && !dy)) return;
+    g.style.left = `${r.left + dx}px`;
+    g.style.top = `${r.top + dy}px`;
+  });
+  for (const step of steps) {
+    await frame();
+    step();
+  }
+  await frame();
   const timing = (i: number): KeyframeAnimationOptions => ({
     duration: 380,
     delay: Math.min(i * 38, 380),
     easing: 'cubic-bezier(0.5, 0, 0.3, 1)',
     fill: 'both',
   });
-  // Старое кладём рядом с новым, чтобы на него действовали те же правила вёрстки.
-  const pairs = seen.flatMap(({ e, r }, i) => {
+  seen.forEach(({ e, r }, i) => {
     const g = old[i];
-    if (!g || e.textContent === was[i]) return [];
-    e.after(g);
-    return [{ e, g, r }];
-  });
-  // Внутри повёрнутой бумаги fixed считается от неё, а не от экрана. Меряем промах один раз и правим.
-  const miss = pairs.map(({ g, r }) => {
-    const b = g.getBoundingClientRect();
-    return [r.left - b.left, r.top - b.top] as const;
-  });
-  pairs.forEach(({ e, g, r }, i) => {
-    const [dx, dy] = miss[i] ?? [0, 0];
-    g.style.left = `${r.left + dx}px`;
-    g.style.top = `${r.top + dy}px`;
+    e.style.clipPath = '';
+    if (!g) return;
+    if (e.textContent === was[i]) {
+      g.remove();
+      return;
+    }
     const roll = document.createElement('i');
     roll.className = 'roll';
     roll.setAttribute('aria-hidden', 'true');
@@ -131,6 +159,8 @@ export class Tongue {
   ) {
     const { link } = this;
     if (!link) return;
+    // У скрытых кусков язык свой: когда он сменится у страницы, их не придётся верстать заново всех сразу.
+    for (const e of this.hidden()) e.lang = root.lang;
     for (const n of ['pointerenter', 'focus', 'pointerdown'] as const)
       link.addEventListener(n, () => void this.page(link.href).catch(() => undefined));
     link.addEventListener('click', (e) => {
@@ -152,6 +182,17 @@ export class Tongue {
     });
   }
 
+  private hidden(from: ParentNode = document): HTMLElement[] {
+    const { later } = this.host;
+    return later ? [...from.querySelectorAll<HTMLElement>(later)] : [];
+  }
+
+  /** Вторая страница весит меньше одной картинки. Берём её в простое, чтобы щелчок не ждал ни сети, ни разбора. */
+  prepare(): void {
+    const { link } = this;
+    if (link) void this.page(link.href).catch(() => undefined);
+  }
+
   private page(url: string): Promise<Document> {
     const key = new URL(url, location.href).pathname;
     const held = this.pages.get(key);
@@ -169,25 +210,35 @@ export class Tongue {
     this.busy = true;
     try {
       const page = await this.page(url);
-      const swap = (): void => {
-        if (push) history.pushState(null, '', push);
-        root.lang = to;
-        document.title = page.title;
-        for (const s of ['meta[name=description]', 'meta[property]', 'link[rel=alternate]']) {
-          const next = page.querySelectorAll(s);
-          document.querySelectorAll(s).forEach((e, i) => {
-            const n = next[i];
-            if (n) graft(e, n);
-          });
-        }
-        graft(document.body, page.body);
-        this.host.after(to);
-      };
-      const els = [...document.querySelectorAll<HTMLElement>(this.host.scraps)];
-      await this.host.play(to, () => {
-        if (this.still) swap();
-        else overlay(els, swap);
+      const hidden = this.hidden(),
+        fresh = this.hidden(page);
+      const steps = [
+        (): void => {
+          if (push) history.pushState(null, '', push);
+          root.lang = to;
+          document.title = page.title;
+          for (const s of ['meta[name=description]', 'meta[property]', 'link[rel=alternate]']) {
+            const next = page.querySelectorAll(s);
+            document.querySelectorAll(s).forEach((e, i) => {
+              const n = next[i];
+              if (n) graft(e, n);
+            });
+          }
+        },
+        (): void => graft(document.body, page.body, hidden),
+        (): void => this.host.after(to),
+      ];
+      await this.host.play(to, async () => {
+        if (this.still) for (const step of steps) step();
+        else await overlay([...document.querySelectorAll<HTMLElement>(this.host.scraps)], steps);
       });
+      for (const [i, e] of hidden.entries()) {
+        const n = fresh[i];
+        if (!this.still) await breath();
+        e.lang = to;
+        if (n) graft(e, n);
+      }
+      this.host.done?.();
     } catch {
       location.href = url;
     } finally {

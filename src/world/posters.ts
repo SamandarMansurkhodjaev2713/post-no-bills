@@ -67,6 +67,8 @@ export class Posters {
   readonly slot = new Float32Array(SHEETS.length).fill(-1);
   /** Насколько резкий лист уже проявился поверх мутного. */
   readonly sharp = new Float32Array(SHEETS.length);
+  /** Растёт с каждым залитым листом: стена узнаёт, что картинка под ней сменилась. */
+  poured = 0;
   private held: number[] = [];
   /** Ячейки, где ещё лежит афиша на прежнем языке. */
   private readonly old = new Set<number>();
@@ -148,6 +150,15 @@ export class Posters {
     );
   }
 
+  /** Кладёт крупные листы в кэш браузера: понадобятся они внезапно, и ждать сеть будет некогда. */
+  hoard(sheets: readonly number[]): void {
+    for (const i of sheets)
+      if (!this.fresh(i))
+        void fetch(`${this.folder}${this.format}/${SHEETS[i] ?? 'hero'}.webp`, {
+          priority: 'low',
+        }).catch(() => undefined);
+  }
+
   /** Готовит тот же лист на другом языке рядом со старым. Возвращает его ячейку. */
   prepare(folder: string, i: number): Promise<number> {
     return this.load(i, this.format, ...this.size, { big: true, aside: true, folder });
@@ -189,6 +200,7 @@ export class Posters {
   private advance(job: Job): boolean {
     const end = (slot: number): true => {
       this.queue.splice(this.queue.indexOf(job), 1);
+      if (slot >= 0) this.poured++;
       job.done(slot);
       return true;
     };

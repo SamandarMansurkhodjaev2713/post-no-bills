@@ -992,12 +992,13 @@
       g.globalCompositeOperation = 'destination-out';
       g.restore();
       const t = up(T.notes.title);
-      box(g, t, F.league, m, P ? 80 : 70, W - m * 2, P ? 210 : 330, { cut: true, sx: 1.2 });
+      box(g, t, F.league, m, P ? 80 : 70, W - m * 2, P ? 176 : 330, { cut: true, sx: 1.2 });
       if (P) {
-        let y = 350;
+        // Это читают на ходу с телефона: строка не мельче двадцати точек экрана.
+        let y = 306;
         for (const n of T.notes.items) {
-          row(g, n.head, F.league, 100, m, y + 78, W - m * 2, { cut: true });
-          y = para(g, n.text, (z) => F.text(z, 600), 40, m, y + 104, W - m * 2, 1.28, { cut: true }) + 40;
+          row(g, n.head, F.league, 112, m, y + 86, W - m * 2, { cut: true });
+          y = para(g, n.text, (z) => F.text(z, 700), 48, m, y + 112, W - m * 2, 1.22, { cut: true }) + 34;
         }
       } else {
         const cw = (W - m * 2 - 90) / 2;

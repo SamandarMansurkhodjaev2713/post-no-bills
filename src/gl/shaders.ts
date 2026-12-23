@@ -6,6 +6,9 @@
 export const MAX_SHEETS = 17;
 export const MAX_STROKE = 34;
 
+/** Запас яркости краски: чистая фанера чуть светлее единицы. */
+const PAINT = '1.1';
+
 const HEAD = /* glsl */ `#version 300 es
 precision highp float;
 precision highp int;
@@ -58,12 +61,19 @@ float jag(float t, float s){
 vec2 rot(vec2 p, float a){ float c = cos(a), s = sin(a); return vec2(c * p.x + s * p.y, c * p.y - s * p.x); }
 vec2 posterUv(vec2 q){ return vec2(q.x / uHalf.x * .5 + .5, .5 - q.y / uHalf.y * .5); }
 
+// Где у листа свободный край. За кромкой листа он всюду, у дыры только напротив неё.
+float loose(vec2 q, float sheet){
+  if (abs(q.x) > uHalf.x || abs(q.y) > uHalf.y) return 1.;
+  return clamp((textureLod(uHand, vec3(posterUv(q), sheet), 0.).r - .5) * .2 / .024, 0., 1.);
+}
+const float BEHIND = .06;
+
 vec4 project(vec3 p){
-  float D = uView.w, w = max((D - p.z) / D, .02);
-  vec2 q = uEye + (p.xy - uEye) / w;
-  vec2 px = uView.xy + vec2(q.x, -q.y) * uView.z;
-  vec2 ndc = (px / uRes * 2. - 1.) * vec2(1., -1.);
-  return vec4(ndc * w, -p.z * .07, w);
+  // Без деления на глубину: лист, который пролетает мимо глаза, видеокарта обрежет сама.
+  float w = (uView.w - p.z) / uView.w;
+  vec2 q = uEye * w + (p.xy - uEye);
+  vec2 px = uView.xy * w + vec2(q.x, -q.y) * uView.z;
+  return vec4((px / uRes * 2. - w) * vec2(1., -1.), -p.z * .07, w);
 }
 
 // Полосы, на которые рвётся лист при прокрутке.
@@ -155,26 +165,45 @@ in vec2 aUv;
 void main(){ gl_Position = vec4(aUv * 2. - 1., 0.999, 1.); }
 `;
 
-/** Стена, тротуар и всё, что лежит в плоскости. */
+/** Кусок стены: прямоугольник вдоль направления, координаты в метрах. */
+export const PATCH_VERT = /* glsl */ `${HEAD}
+in vec2 aUv;
+uniform vec2 uRes;
+uniform vec4 uView;
+uniform vec4 uPatch;     // точка и направление
+uniform vec4 uSpan;      // от и до вдоль, от и до поперёк
+void main(){
+  vec2 T = uPatch.zw, S = vec2(-T.y, T.x);
+  vec2 q = uPatch.xy + T * mix(uSpan.x, uSpan.y, aUv.x) + S * mix(uSpan.z, uSpan.w, aUv.y);
+  vec2 px = uView.xy + vec2(q.x, -q.y) * uView.z;
+  gl_Position = vec4((px / uRes * 2. - 1.) * vec2(1., -1.), .999, 1.);
+}
+`;
+
+/**
+ * Из чего сделана стена: краска с тенями от стыков, нормаль, блеск. Свет сюда не входит, поэтому
+ * готовое место перерисовывать незачем, пока бумага на нём не двинулась.
+ */
 export const WALL_FRAG = /* glsl */ `${HEAD}${COMMON}
 uniform float uDpr;
 uniform int uCount;
 uniform vec2 uSheet[${MAX_SHEETS}];  // лист, состояние
 uniform vec4 uJit[${MAX_SHEETS}];    // сдвиг, поворот, помятость
 uniform sampler2D uPly;
-uniform sampler2D uPave;
-uniform sampler2D uShadow;
 uniform sampler2D uTicket;
 uniform vec4 uTicketRect;            // середина, половины сторон
 uniform vec2 uTicketRot;             // наклон, видимость
 uniform vec4 uHover[2];              // приподнятая кромка: точка, радиус, подъём / направление
 uniform vec4 uCross;                 // подмена листа без движения: с какого, на какой, доля
 uniform vec4 uWet;                   // свежий клей: y кромки листа, сила, докуда намазан забор, складки
-uniform float uAir;                  // есть ли бумага в воздухе: без неё тени искать незачем
 uniform vec4 uSwap;                  // смена языка: лист, ячейка нового, ход, число полос
 uniform vec2 uLod;                   // уровень крупной и маленькой афиши: стена плоская, он один на кадр
+uniform vec4 uYank;                  // все слои разом: направление, отставание соседних афиш, включено
+uniform vec4 uYankAt;                // угол, за который тянут, и насколько рвана кромка
+uniform float uPull[${MAX_SHEETS}];  // где у листа линия отрыва, метры от угла
 uniform sampler2D uRags;             // где на экране вообще есть клочья снятых листов
-out vec4 o;
+layout(location = 0) out vec4 oPaint;
+layout(location = 1) out vec2 oBody;
 
 vec3 ply(vec2 p, out vec3 n){
   vec2 u = vec2(p.x + .17, -p.y + .1) / vec2(1.22, 2.44);
@@ -219,7 +248,8 @@ vec3 staple(vec2 q, vec2 cell, float keep){
 // Загнутый угол: у каждого листа свой. Возвращает расстояние до линии сгиба и до кромки отогнутого клочка.
 vec2 dogEar(vec2 q, float sheet, out vec2 side){
   vec4 h = n4(vec2(sheet * 9. + 2.5, 77.5));
-  side = sheet < .5 ? vec2(1., 1.) : vec2(h.x > .5 ? 1. : -1., h.y > .4 ? -1. : 1.);
+  // За этот угол и тянут: на телефоне он внизу, под большим пальцем.
+  side = sheet < .5 ? vec2(1., uHalf.x < 1. ? -1. : 1.) : vec2(h.x > .5 ? 1. : -1., h.y > .4 ? -1. : 1.);
   float f = sheet < .5 ? .078 : .03 + .06 * h.z;
   vec2 b = uHalf - q * side;
   float e = (b.x + b.y * (1. + h.w * .5)) * .7071, t = abs(b.x - b.y) * .7071;
@@ -237,23 +267,7 @@ void main(){
   vec2 Q = vec2(px.x - uView.x, uView.y - px.y) / uView.z;
   vec2 su = gl_FragCoord.xy / (uRes * uDpr);
 
-  if (Q.y < uGround) {
-    float D = uView.w, z = D * (1. - (uGround - uEye.y) / (Q.y - uEye.y));
-    vec3 P = vec3(uEye.x + (Q.x - uEye.x) * (D - z) / D, uGround, z);
-    vec3 c = toLin(texture(uPave, P.xz / 1.25).rgb) * .8;
-    // Клей капал сюда девять лет.
-    float glue = smoothstep(.62, .8, fbm(P.xz * vec2(9., 14.))) * exp(-z * 2.2);
-    c = mix(c, vec3(.5, .48, .42), glue * .4);
-    float ao = 1. - .72 * exp(-z * 9.) - .22 * exp(-z * 2.);
-    vec3 n = normalize(vec3((n1(P.xz * 260.) - .5) * .25, 1., (n1(P.xz * 240. + 40.) - .5) * .25));
-    vec3 L = uLight.w > .5 ? normalize(uLight.xyz - P) : uLight.xyz;
-    float at = uLight.w > .5 ? 1.5 / (.6 + dot(uLight.xyz - P, uLight.xyz - P) * .16) : 1.;
-    float sun = max(L.y, 0.) / .62 * (1. - street(vec2(P.x, uGround + .02 + z * .1)) * .75);
-    vec3 col = c * (uAmb * ao + uLightCol * at * sun * mix(ao, 1., .4));
-    if (uCar.w > .001) { vec3 d = uCar.xyz - P; col += c * uCar.w * 3.4 / (1. + dot(d, d)); }
-    o = vec4(toOut(col), 1.);
-    return;
-  }
+  if (Q.y < uGround - .01) discard;
 
   float per = uHalf.x * 2. + .012;
   float k = floor(Q.x / per + .5);
@@ -302,11 +316,17 @@ void main(){
       }
       if (s.y > 1.5) {
         float own = 1., ownS = 1., oth = 1.;
-        for (int m = 0; m < uPieces; m++) {
+        if (uYank.w > .5 && s.x < 12.5) {
+          vec2 r = q0 - uYankAt.xy;
+          float ragged = step(4.5, s.x) * uYankAt.z;
+          own = dot(r, uYank.xy) - uPull[int(s.x + .5)] + (k == 0. ? 0. : uYank.z);
+          own += ragged * (jag(dot(r, vec2(-uYank.y, uYank.x)), s.x) * .55 + fibre(q0));
+          if (own < d) { d = own; torn = ragged > 0.; }
+        } else for (int m = 0; m < uPieces; m++) {
           float a = dot(Q, uPeel[m].xy) - uPeel[m].z, bd = uPieces > 1 ? band(m, Q) : 1.;
           if (bd > 0.) { own = a; ownS = bd; } else oth = min(oth, a);
         }
-        if (own < d) { d = own; torn = false; }
+        if (uYank.w < .5 && own < d) { d = own; torn = false; }
         if (oth < 0. && ownS < d) { d = ownS; torn = true; }
         if (s.y < 2.5) {
           float l = (texture(uLeft, vec3(posterUv(q), s.x)).r - .5) * .2;
@@ -333,7 +353,8 @@ void main(){
           vec2 r = q0 - uHover[0].xy;
           float a = dot(r, uHover[1].xy), t = dot(r, vec2(-uHover[1].y, uHover[1].x)) / uHover[0].z;
           float c = uHover[0].w * max(1. - t * t, 0.);
-          if (c > 0. && a - c < d) { d = a - c; torn = false; }
+          c *= loose(uHover[0].xy + vec2(-uHover[1].y, uHover[1].x) * t * uHover[0].z - uHover[1].xy * .03, s.x);
+          if (c > 0. && a > -BEHIND && a - c < d) { d = a - c; torn = false; }
         }
       }
     }
@@ -488,6 +509,56 @@ void main(){
     } else ao *= mix(.42, 1., smoothstep(-1., -2.5, u));
   }
 
+  n = normalize(n);
+  oPaint = vec4(sqrt(clamp(alb * ao / ${PAINT}, 0., 1.)), clamp(gloss, 0., 1.));
+  // Почти вся стена плоская: корень отдаёт точность малым наклонам, и складки не идут ступенями.
+  oBody = sign(n.xy) * sqrt(abs(n.xy)) * .5 + .5;
+}
+`;
+
+/** Свет на готовой стене и тротуар. Это единственное, что считается на весь экран в каждом кадре. */
+export const LIGHT_FRAG = /* glsl */ `${HEAD}${COMMON}
+uniform float uDpr;
+uniform sampler2D uPaint;
+uniform sampler2D uBody;
+uniform sampler2D uPave;
+uniform sampler2D uShadow;
+uniform float uAir;                  // есть ли бумага в воздухе: без неё тени искать незачем
+out vec4 o;
+
+void main(){
+  vec2 px = vec2(gl_FragCoord.x, uRes.y * uDpr - gl_FragCoord.y) / uDpr;
+  vec2 Q = vec2(px.x - uView.x, uView.y - px.y) / uView.z;
+  vec2 su = gl_FragCoord.xy / (uRes * uDpr);
+
+  if (Q.y < uGround) {
+    float D = uView.w, z = D * (1. - (uGround - uEye.y) / (Q.y - uEye.y));
+    vec3 P = vec3(uEye.x + (Q.x - uEye.x) * (D - z) / D, uGround, z);
+    vec3 c = toLin(texture(uPave, P.xz / 1.25).rgb) * .8;
+    // Клей капал сюда девять лет.
+    float glue = smoothstep(.62, .8, fbm(P.xz * vec2(9., 14.))) * exp(-z * 2.2);
+    c = mix(c, vec3(.5, .48, .42), glue * .4);
+    float ao = 1. - .72 * exp(-z * 9.) - .22 * exp(-z * 2.);
+    vec3 n = normalize(vec3((n1(P.xz * 260.) - .5) * .25, 1., (n1(P.xz * 240. + 40.) - .5) * .25));
+    vec3 L = uLight.w > .5 ? normalize(uLight.xyz - P) : uLight.xyz;
+    float at = uLight.w > .5 ? 1.5 / (.6 + dot(uLight.xyz - P, uLight.xyz - P) * .16) : 1.;
+    float sun = max(L.y, 0.) / .62 * (1. - street(vec2(P.x, uGround + .02 + z * .1)) * .75);
+    vec3 col = c * (uAmb * ao + uLightCol * at * sun * mix(ao, 1., .4));
+    if (uCar.w > .001) { vec3 d = uCar.xyz - P; col += c * uCar.w * 3.4 / (1. + dot(d, d)); }
+    o = vec4(toOut(col), 1.);
+    return;
+  }
+
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  vec4 paint = texelFetch(uPaint, at, 0);
+  vec3 alb = paint.rgb * paint.rgb * ${PAINT};
+  // Ровная бумага попадает между двумя ступенями байта, поэтому половину ступени снимаем.
+  vec2 nn = texelFetch(uBody, at, 0).rg * 2. - 1.;
+  nn = sign(nn) * max(abs(nn) - .004, 0.);
+  nn *= abs(nn);
+  vec3 n = vec3(nn, sqrt(max(1. - dot(nn, nn), 0.)));
+  float gloss = paint.a;
+
   // Тень лоскута: чем выше бумага, тем мягче край.
   float hgt = 0., cov = 0.;
   if (uAir > .5) {
@@ -515,7 +586,7 @@ void main(){
 
   float st = uLight.w > .5 ? 0. : street(Q) * .8;
   float up = smoothstep(1.55, .9, Q.y);
-  vec3 col = lit(alb * ao, n, vec3(Q, 0.), max(cov, st), gloss, 0.);
+  vec3 col = lit(alb, n, vec3(Q, 0.), max(cov, st), gloss, 0.);
   col *= mix(.8, 1., up) * (1. - .3 * exp(-(Q.y - uGround) * 14.));
   col *= 1. - cov * .3;
   o = vec4(toOut(col), 1.);
@@ -580,6 +651,7 @@ uniform mat3 uPoseR;
 uniform vec3 uPoseT;
 uniform vec4 uPose;      // доля полёта, изгиб, угол изгиба, скручивание
 uniform int uPass;       // 0 цвет, 1 тень на стене, 2 тень на тротуаре
+uniform vec2 uMine;      // лист, помятость
 out vec2 vQ;
 out vec3 vP;
 out vec3 vN;
@@ -594,7 +666,11 @@ void main(){
   vec2 rq = q - uAnchor;
   float a = dot(rq, T), t = dot(rq, S);
   float c = uRoll.z;
-  if (uRollB.y > 0.) { float u = t / uRollB.y; c *= max(1. - u * u, 0.); }
+  if (uRollB.y > 0.) {
+    float u = t / uRollB.y;
+    c *= max(1. - u * u, 0.);
+    c *= loose(uAnchor + S * t - T * .03, uMine.x);
+  }
   float d = c - a, r = uRoll.w, th = uRollB.x;
   vec3 p, n;
   if (d <= 0.) { p = vec3(q, uRollB.w); n = vec3(0., 0., 1.); }
@@ -652,6 +728,8 @@ uniform int uPiece;
 uniform float uLeftOn;
 uniform vec2 uMine;      // лист, помятость
 uniform vec3 uMyJit;
+uniform vec4 uRoll;
+uniform vec2 uAnchor;
 uniform float uUnder;    // чей отпечаток остался на изнанке
 uniform int uStroke;
 uniform vec4 uPts[${MAX_STROKE}];  // точка, радиус
@@ -660,6 +738,7 @@ uniform vec4 uAbove;     // листы, сквозь дыры которых в�
 uniform float uPrev;     // снимок дыр до этого разрыва
 uniform float uFade;
 uniform float uFly;
+uniform float uThin;     // насколько печать просвечивает с изнанки
 
 out vec4 o;
 
@@ -692,7 +771,7 @@ void main(){
   float cut = min(b.x, b.y) + (n1(q * 60. + uMine.x) - .5) * .003;
   float fib = fibre(vQ), d = 1., white = 1.;
   if (uMode == 0) {
-    if (vD < 0.) discard;
+    if (vD < 0. && uFly < .5) discard;
     if (uPieces > 1) d = band(uPiece, vQ);
     if (k == 0.) d = min(d, -hand(q0, uMine.x) + fib);
     if (uStubs > 0 && k == 0. && abs(uMine.x - uStubGeo.x) < .5 && q.y < uStubGeo.y && ((uStubs >> int((q.x + uHalf.x) / uStubGeo.z)) & 1) == 1) discard;
@@ -707,7 +786,7 @@ void main(){
     float teeth = abs(fract((q.x + q.y) * 58.) - .5) * .008 - .002;
     d = min(e.x, e.y) + teeth;
   } else {
-    if (vD < 0.) discard;
+    if (vD < 0. || dot(vQ - uAnchor, uRoll.xy) < -BEHIND) discard;
     d = min(d, -hand(q0, uMine.x) + fib);
   }
   float e = min(d, cut);
@@ -747,7 +826,8 @@ void main(){
     c = mix(c, vec3(.8, .73, .58), g * .42);
     gloss = .03 + g * .3;
     vec3 own = poster(uv, uMine.x);
-    c *= mix(vec3(1.), own, .09);
+    // В руке бумага плотная, а на лету её просвечивает солнце, и печать видна с изнанки.
+    c *= mix(vec3(1.06), own, uThin);
     if (uUnder >= 0.) {
       vec3 u = poster(uv, uUnder);
       float pick = smoothstep(.5, .64, fbm(q * vec2(9., 5.) + uMine.x * 7.));
@@ -761,7 +841,7 @@ void main(){
   float shade = 1.;
   if (uFly < .5) shade = mix(.62, 1., smoothstep(-.1, .16, vP.z + .02)) ;
   float st = uLight.w > .5 ? 0. : street(vP.xy) * .55;
-  vec3 col = lit(toLin(c), front ? n : n, vP, st, gloss, .34);
+  vec3 col = lit(toLin(c), n, vP, st, gloss, .34 + uThin);
   o = vec4(toOut(col * mix(1., shade, front ? .0 : .65)), alpha * uFade);
 }
 `;
@@ -896,17 +976,18 @@ void main(){
 }
 `;
 
-/** Растягивает кадр меньшей плотности на весь холст. Лёгкая обводка возвращает резкость кромкам. */
+/** Кладёт слой летящей бумаги поверх стены и растягивает его, если он меньшей плотности. Лёгкая обводка возвращает резкость кромкам. */
 export const SCALE_FRAG = /* glsl */ `${HEAD}
 uniform sampler2D uFrame;
 uniform vec4 uPart;      // доля текстуры под кадром, пиксель холста
 out vec4 o;
 void main(){
   vec2 uv = gl_FragCoord.xy * uPart.zw * uPart.xy, d = 1. / vec2(textureSize(uFrame, 0)), top = uPart.xy - d;
-  vec3 c = texture(uFrame, min(uv, top)).rgb;
-  vec3 n = texture(uFrame, min(uv + vec2(d.x, 0.), top)).rgb + texture(uFrame, uv - vec2(d.x, 0.)).rgb
-    + texture(uFrame, min(uv + vec2(0., d.y), top)).rgb + texture(uFrame, uv - vec2(0., d.y)).rgb;
+  vec4 c = texture(uFrame, min(uv, top));
+  vec4 n = texture(uFrame, min(uv + vec2(d.x, 0.), top)) + texture(uFrame, uv - vec2(d.x, 0.))
+    + texture(uFrame, min(uv + vec2(0., d.y), top)) + texture(uFrame, uv - vec2(0., d.y));
   // Чем мягче кадр, тем сильнее обводка. Полный кадр проходит без изменений.
-  o = vec4(c + (c - n * .25) * (1. - uPart.x) * 1.4, 1.);
+  vec4 e = clamp(c + (c - n * .25) * (1. - uPart.x) * 1.4, 0., 1.);
+  o = vec4(min(e.rgb, vec3(e.a)), e.a);
 }
 `;

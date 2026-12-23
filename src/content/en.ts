@@ -41,8 +41,8 @@ export const en: Content = {
     line: 'Nine years of paste. Never once scraped.',
     about: 'A city festival of music and posters. Every year is pasted over the last one.',
     cta: 'Tickets',
-    hint: 'Grab the paper and pull',
-    hintTouch: 'Pull any edge',
+    hint: 'Grab the corner, pull hard',
+    hintTouch: 'Pull the corner',
   },
   programme: {
     title: 'Who’s playing',
@@ -250,6 +250,7 @@ export const en: Content = {
     strip: 'Tear a strip off',
     repaste: 'Paste it all back',
     repasted: 'The wall is whole again.',
+    years: 'Nine years came down at once. This year is going back up.',
     torn: 'A strip came off. Underneath:',
     handle: 'Pull here',
   },

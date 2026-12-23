@@ -34,6 +34,8 @@ export class Holes {
   /** Сколько миллисекунд ушло на вырез в этом кадре и сколько кадров подряд заливка ему уступала. */
   private spent = 0;
   private waited = 0;
+  /** Где карта изменилась с прошлого кадра, в метрах: x от и до, y от и до. */
+  private changed: [number, number, number, number] | null = null;
   /** Отрезки, которые дорежем в следующих кадрах. */
   private readonly later: { sheet: number; a: StrokePoint; b: StrokePoint; above: number[] }[] = [];
 
@@ -58,6 +60,17 @@ export class Holes {
     h: number,
   ): void {
     if (!d || w <= 0 || h <= 0) return;
+    if (layer < BARE) {
+      const c = this.changed ?? [Infinity, -Infinity, Infinity, -Infinity],
+        mx = (this.hw * 2) / this.w,
+        my = 2 / this.h;
+      this.changed = [
+        Math.min(c[0], (x - 1) * mx - this.hw),
+        Math.max(c[1], (x + w + 1) * mx - this.hw),
+        Math.min(c[2], 1 - (y + h + 1) * my),
+        Math.max(c[3], 1 - (y - 1) * my),
+      ];
+    }
     const { gl } = this;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -177,6 +190,16 @@ export class Holes {
     if (free) this.waited = 0;
     this.spent = 0;
     return free;
+  }
+
+  /** Отдаёт изменившееся место и забывает о нём. */
+  taken(): [number, number, number, number] | null {
+    const c = this.changed;
+    this.changed = null;
+    return c;
+  }
+  torn(sheet: number): boolean {
+    return this.touched.has(sheet);
   }
 
   /** Метры внутрь дыры, минус значит, что бумага на месте. */

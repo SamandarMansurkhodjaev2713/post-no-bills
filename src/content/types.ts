@@ -62,7 +62,7 @@ export interface Content {
   programme: { title: string; days: readonly Day[] };
   archive: { title: string; intro: string };
   years: readonly Year[];
-  tear: Record<'strip' | 'repaste' | 'repasted' | 'torn' | 'handle', string>;
+  tear: Record<'strip' | 'repaste' | 'repasted' | 'years' | 'torn' | 'handle', string>;
   tickets: Record<
     | 'title'
     | 'lead'

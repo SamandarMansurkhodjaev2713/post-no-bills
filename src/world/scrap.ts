@@ -38,6 +38,8 @@ const G = 9.8;
 /** Лист, падающий плашмя, быстрее 1,3 м/с не летит: это и задаёт сопротивление поперёк. */
 const DRAG_FACE = G / (1.3 * 1.3);
 const DRAG_EDGE = 0.22;
+/** Дальше этого места лист уже за спиной у зрителя. */
+const PAST = 5.2;
 
 export class Scrap {
   readonly center: V2;
@@ -70,6 +72,8 @@ export class Scrap {
     half: number,
     order: number,
     vel: V2 = [0, 0],
+    /** Лист целиком: половина ширины. Такой не падает на тротуар, а летит на зрителя. */
+    readonly whole = 0,
   ) {
     const xs = data.pts.map((p) => [p[0] - p[2], p[0] + p[2]]).flat();
     const ys = data.pts.map((p) => [p[1] - p[2], p[1] + p[2]]).flat();
@@ -77,8 +81,8 @@ export class Scrap {
       x1 = Math.max(...xs) + 0.02,
       y0 = Math.min(...ys) - 0.02,
       y1 = Math.max(...ys) + 0.02;
-    this.rect = [x0, y0, x1 - x0, y1 - y0];
-    this.center = [(x0 + x1) / 2, (y0 + y1) / 2];
+    this.rect = whole ? [-whole, -1, whole * 2, 2] : [x0, y0, x1 - x0, y1 - y0];
+    this.center = whole ? [0, 0] : [(x0 + x1) / 2, (y0 + y1) / 2];
     const R = random(data.seed);
     // Больше половины лежит краской вверх: по обрывкам видно, что именно сорвали.
     const up = R() < 0.64 ? -1 : 1;
@@ -117,6 +121,18 @@ export class Scrap {
       ];
       this.v = [vel[0] * 0.35, vel[1] * 0.35 + 0.25, 0.75];
       this.w = [(R() - 0.5) * 3 - T[1] * 2, (R() - 0.5) * 2, (R() - 0.5) * 2.5];
+      if (whole) {
+        // Каждый следующий лист проходит с другой стороны от зрителя, поэтому кадр ни разу не закрыт весь.
+        const fan = (R() - 0.5) * 1.5,
+          fx = T[0] * Math.cos(fan) - T[1] * Math.sin(fan),
+          fy = T[0] * Math.sin(fan) + T[1] * Math.cos(fan);
+        this.v = [fx * 3.4, fy * 2.1 + 0.6, 4.9 + R() * 1.1];
+        // Лист загнут изнанкой наружу и на лету распрямляется: мимо зрителя он проходит печатью к нему.
+        const flip = -(3.1 + R() * 1.2);
+        this.w = [-T[1] * flip, T[0] * flip, (R() - 0.5) * 2.2];
+        this.bend = 0.25;
+        this.twist = (R() - 0.5) * 0.7;
+      }
     } else {
       this.free = 1;
       this.rest = true;
@@ -130,10 +146,26 @@ export class Scrap {
 
   step(dt: number): void {
     if (this.rest) return;
+    if (this.whole) {
+      this.pass(dt);
+      return;
+    }
     this.free = Math.min(1, this.free + dt / 0.22);
     const n = Math.max(1, Math.ceil(dt / 0.004)),
       h = dt / n;
     for (let i = 0; i < n; i++) this.fly(h);
+  }
+
+  /** Большой лист: его несёт рывком на зрителя, по дороге он изгибается и уходит за край кадра. */
+  private pass(dt: number): void {
+    const { v, w, p } = this;
+    this.free = Math.min(1, this.free + dt / 0.24);
+    v[1] -= G * 0.42 * dt;
+    for (let k = 0; k < 3; k++) p[k] = (p[k] ?? 0) + (v[k] ?? 0) * dt;
+    const s = Math.hypot(w[0], w[1], w[2]);
+    if (s > 1e-4) this.q = quatNorm(quatMul(quatAxis(w[0], w[1], w[2], s * dt), this.q));
+    this.bend = lerp(this.bend, 0.55 * Math.sin(p[2] * 2.6 + this.bendDir), 1 - Math.exp(-6 * dt));
+    if (p[2] > PAST) this.fade = 0;
   }
 
   private fly(h: number): void {

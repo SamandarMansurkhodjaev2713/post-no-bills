@@ -159,7 +159,7 @@ ${leaf('notes', 15, 'know', `<h2>${T.notes.title}</h2>${T.notes.items.map((n) =>
 <button type="button" class="line sound" aria-pressed="false" data-on="${esc(T.nav.soundOn)}" data-off="${esc(T.nav.soundOff)}">${T.nav.soundOn}</button>
 <button type="button" class="line fold">${T.nav.close}</button></div>
 </div>
-<p class="vh" role="status" aria-live="polite" id="say" data-torn="${esc(T.tear.torn)}" data-whole="${esc(T.tear.repasted)}" data-empty="${esc(T.tickets.empty)}" data-pay="${esc(T.tickets.pay)}"></p>
+<p class="vh" role="status" aria-live="polite" id="say" data-torn="${esc(T.tear.torn)}" data-whole="${esc(T.tear.repasted)}" data-years="${esc(T.tear.years)}" data-empty="${esc(T.tickets.empty)}" data-pay="${esc(T.tickets.pay)}"></p>
 </body></html>`;
 }
 

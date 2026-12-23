@@ -9,7 +9,9 @@ export class Stubs {
   private mask = load('pnb:stubs', 0);
   private readonly buttons = [...document.querySelectorAll<HTMLButtonElement>('.tab')];
   private readonly go = document.querySelector<HTMLAnchorElement>('.go');
-  private text = this.go?.textContent.trim() ?? '';
+  /** Именно эта подпись: при смене языка рядом с ней ненадолго лежит слепок старой. */
+  private readonly label = this.go?.querySelector('span');
+  private text = this.label?.textContent.trim() ?? '';
 
   constructor(
     private readonly world: World,
@@ -31,7 +33,7 @@ export class Stubs {
         else this.sound.paste();
         save('pnb:stubs', this.mask);
         this.show();
-        this.say.textContent = this.go?.textContent ?? '';
+        this.say.textContent = this.label?.textContent ?? '';
         stir();
       });
       const lift = (on: boolean) => (): void => {
@@ -47,7 +49,7 @@ export class Stubs {
 
   /** Страница сменила язык и вернула кнопке исходную подпись. */
   relabel(): void {
-    this.text = this.go?.textContent.trim() ?? '';
+    this.text = this.label?.textContent.trim() ?? '';
     this.show();
   }
 
@@ -63,7 +65,7 @@ export class Stubs {
       b.setAttribute('aria-pressed', String(((this.mask >> i) & 1) === 1)),
     );
     const sum = one * PRICE.one + four * PRICE.four,
-      span = this.go?.querySelector('span');
+      span = this.label;
     if (!this.go || !span) return;
     const ru = document.documentElement.lang === 'ru';
     span.textContent = sum
