@@ -1,0 +1,127 @@
+import { arrayTexture } from '../gl/gl.ts';
+import { GROUPS, PREV_SLOTS } from './journey.ts';
+import { clamp } from './math.ts';
+
+export type StrokePoint = [x: number, y: number, r: number];
+const SPAN = 0.2;
+
+interface Fold {
+  x: number;
+  y: number;
+  T: readonly [number, number];
+}
+
+/**
+ * Дыры, прорванные рукой: по карте расстояний на каждый год.
+ * Карта лежит и в памяти (по ней ищем край бумаги), и в видеокарте.
+ */
+export class Holes {
+  readonly w: number;
+  readonly h: number;
+  readonly texture: WebGLTexture;
+  private readonly data: Uint8Array[];
+  private slot = 0;
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly hw: number,
+    portrait: boolean,
+  ) {
+    this.w = portrait ? 300 : 512;
+    this.h = portrait ? 512 : 300;
+    this.texture = arrayTexture(gl, gl.R8, this.w, this.h, GROUPS + PREV_SLOTS);
+    this.data = Array.from({ length: GROUPS }, () => new Uint8Array(this.w * this.h));
+    for (let i = 0; i < GROUPS + PREV_SLOTS; i++)
+      this.upload(i, this.data[0], 0, 0, this.w, this.h);
+  }
+
+  private upload(
+    layer: number,
+    d: Uint8Array | undefined,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ): void {
+    if (!d || w <= 0 || h <= 0) return;
+    const { gl } = this;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, this.w);
+    gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, this.h);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, x, y, layer, w, h, 1, gl.RED, gl.UNSIGNED_BYTE, d);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  }
+
+  /** Прорывает отрезок между двумя точками полосы. */
+  cut(group: number, a: StrokePoint, b: StrokePoint, fold: Fold | null = null, send = true): void {
+    const d = this.data[group];
+    if (!d) return;
+    const px = this.w / (this.hw * 2),
+      py = this.h / 2,
+      m = Math.max(a[2], b[2]) + SPAN / 2;
+    const x0 = Math.floor(clamp((Math.min(a[0], b[0]) - m + this.hw) * px, 0, this.w));
+    const x1 = Math.ceil(clamp((Math.max(a[0], b[0]) + m + this.hw) * px, 0, this.w));
+    const y0 = Math.floor(clamp((1 - Math.max(a[1], b[1]) - m) * py, 0, this.h));
+    const y1 = Math.ceil(clamp((1 - Math.min(a[1], b[1]) + m) * py, 0, this.h));
+    const dx = b[0] - a[0],
+      dy = b[1] - a[1],
+      l = Math.max(dx * dx + dy * dy, 1e-6);
+    for (let y = y0; y < y1; y++) {
+      const qy = 1 - (y + 0.5) / py;
+      for (let x = x0; x < x1; x++) {
+        const qx = (x + 0.5) / px - this.hw;
+        // Впереди сгиба бумага ещё держится, даже если попала в ширину полосы.
+        if (fold && (qx - fold.x) * fold.T[0] + (qy - fold.y) * fold.T[1] > 0.012) continue;
+        const k = clamp(((qx - a[0]) * dx + (qy - a[1]) * dy) / l);
+        const s = a[2] + (b[2] - a[2]) * k - Math.hypot(qx - a[0] - dx * k, qy - a[1] - dy * k);
+        const v = clamp((s / SPAN + 0.5) * 255, 0, 255),
+          i = y * this.w + x;
+        if (v > (d[i] ?? 0)) d[i] = v;
+      }
+    }
+    if (send) this.upload(group, d, x0, y0, x1 - x0, y1 - y0);
+  }
+
+  cutAll(group: number, pts: readonly StrokePoint[]): void {
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const a = pts[i],
+        b = pts[i + 1];
+      if (a && b) this.cut(group, a, b, null, false);
+    }
+    this.upload(group, this.data[group], 0, 0, this.w, this.h);
+  }
+
+  /** Метры внутрь дыры, минус значит, что бумага на месте. */
+  at(group: number, x: number, y: number): number {
+    const d = this.data[group];
+    if (!d || Math.abs(x) > this.hw || Math.abs(y) > 1) return -SPAN / 2;
+    const i = Math.min(this.w - 1, Math.floor(((x + this.hw) * this.w) / (this.hw * 2)));
+    const j = Math.min(this.h - 1, Math.floor(((1 - y) * this.h) / 2));
+    return ((d[j * this.w + i] ?? 0) / 255 - 0.5) * SPAN;
+  }
+
+  /** Снимок дыр до нового разрыва: в уже пустом месте второй раз бумагу не оторвать. */
+  snapshot(group: number): number {
+    this.slot = (this.slot + 1) % PREV_SLOTS;
+    this.upload(GROUPS + this.slot, this.data[group], 0, 0, this.w, this.h);
+    return GROUPS + this.slot;
+  }
+
+  clear(): void {
+    this.data.forEach((d, i) => {
+      d.fill(0);
+      this.upload(i, d, 0, 0, this.w, this.h);
+    });
+  }
+
+  dispose(): void {
+    this.gl.deleteTexture(this.texture);
+  }
+}
