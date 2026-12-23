@@ -1,3 +1,4 @@
+import { ragged, type Pt } from './ui/torn.ts';
 import { SHEETS } from './world/journey.ts';
 import { random } from './world/math.ts';
 import type { ScrapData } from './world/scrap.ts';
@@ -15,8 +16,7 @@ interface Source {
 }
 
 const pictures = new Map<string, Promise<HTMLImageElement>>();
-function poster(s: Source, sheet: number): Promise<HTMLImageElement> {
-  const url = `${s.base}posters/${s.lang}/${s.portrait ? 'port' : 'land'}-s/${SHEETS[sheet] ?? 'hero'}.webp`;
+function picture(url: string): Promise<HTMLImageElement> {
   let p = pictures.get(url);
   if (!p) {
     p = new Promise((ok, no) => {
@@ -29,10 +29,14 @@ function poster(s: Source, sheet: number): Promise<HTMLImageElement> {
   }
   return p;
 }
+const poster = (s: Source, sheet: number): Promise<HTMLImageElement> =>
+  picture(
+    `${s.base}posters/${s.lang}/${s.portrait ? 'port' : 'land'}-s/${SHEETS[sheet] ?? 'hero'}.webp`,
+  );
 
 /** Если рука ничего не сорвала, в дело идёт то, что сорвала прокрутка. */
 export function scrollScraps(): ScrapData[] {
-  return [0, 5, 7, 6, 8, 2, 9, 10].map((sheet, i) => {
+  return [0, 5, 7, 6, 8, 1, 9, 10].map((sheet, i) => {
     const R = random(sheet * 41 + 9),
       x = (R() - 0.5) * 0.7,
       y = (R() - 0.5) * 1.1,
@@ -43,47 +47,37 @@ export function scrollScraps(): ScrapData[] {
       y + Math.sin(a) * k * r * 0.8,
       r * (k === 3 ? 0.35 : 1),
     ]);
-    return { sheet, inset: 0, pts, hand: false, seed: i * 17 + 3 };
+    return { sheet, pts, hand: false, seed: i * 17 + 3 };
   });
 }
 
-/** Контур полосы: обходим круги вдоль пути и рвём край шумом. */
-function outline(pts: ScrapData['pts'], seed: number, grow: number): Path2D {
+/** Грубый контур полосы: обходим круги вдоль пути. Рвёт его уже ragged. */
+function outline(pts: ScrapData['pts'], seed: number): Pt[] {
   const R = random(seed),
-    left: [number, number][] = [],
-    right: [number, number][] = [];
-  const n = pts.length;
+    left: Pt[] = [],
+    right: Pt[] = [];
   let drift = 0;
-  const push = (x: number, y: number, r: number, a: number, list: [number, number][]): void => {
+  const push = (x: number, y: number, r: number, a: number, list: Pt[]): void => {
     drift = drift * 0.7 + (R() - 0.5) * 0.02;
-    const q = r + drift + (R() - 0.5) * 0.008 + grow;
-    list.push([x + Math.cos(a) * q, y + Math.sin(a) * q]);
+    list.push([x + Math.cos(a) * (r + drift), y + Math.sin(a) * (r + drift)]);
   };
-  for (let i = 0; i < n; i++) {
-    const p = pts[i],
-      u = pts[Math.max(0, i - 1)],
-      v = pts[Math.min(n - 1, i + 1)];
-    if (!p || !u || !v) continue;
-    const a = Math.atan2(v[1] - u[1], v[0] - u[0]);
+  pts.forEach((p, i) => {
+    const u = pts[i - 1] ?? p,
+      v = pts[i + 1] ?? p,
+      a = Math.atan2(v[1] - u[1], v[0] - u[0]);
     if (i === 0)
-      for (let k = 0; k <= 5; k++) push(p[0], p[1], p[2], a + Math.PI * (1.5 - k / 5) + 0.0, left);
+      for (let k = 0; k < 5; k++) push(p[0], p[1], p[2], a + Math.PI * (1.5 - k / 5), left);
     push(p[0], p[1], p[2], a + Math.PI / 2, left);
     push(p[0], p[1], p[2], a - Math.PI / 2, right);
-    const w = pts[i + 1];
-    if (w)
-      for (const k of [0.33, 0.66]) {
-        const x = p[0] + (w[0] - p[0]) * k,
-          y = p[1] + (w[1] - p[1]) * k,
-          r = p[2] + (w[2] - p[2]) * k;
-        push(x, y, r, a + Math.PI / 2, left);
-        push(x, y, r, a - Math.PI / 2, right);
-      }
-  }
-  const path = new Path2D();
-  [...left, ...right.reverse()].forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
-  path.closePath();
-  return path;
+  });
+  return [...left, ...right.reverse()];
 }
+const path = (pts: readonly Pt[]): Path2D => {
+  const p = new Path2D();
+  pts.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y)));
+  p.closePath();
+  return p;
+};
 
 /** Билет: обрывки, внахлёст приклеенные на корешок, и чёрный штамп с данными. */
 export async function drawTicket(
@@ -101,6 +95,7 @@ export async function drawTicket(
     under = mine.length < 7 ? scrollScraps() : [],
     use = [...under, ...mine];
   const images = await Promise.all(use.map((s) => poster(src, s.sheet).catch(() => null)));
+  const paper = await picture(`${src.base}tex/paper.webp`).catch(() => null);
   await document.fonts.load('40px League', title + (text?.name ?? ''));
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.fillStyle = '#e4dcc8';
@@ -145,8 +140,9 @@ export async function drawTicket(
     g.scale(k, k);
     g.translate(-(x0 + x1) / 2, (y0 + y1) / 2);
     g.scale(1, -1);
-    const torn = outline(s.pts, s.seed, 0.004),
-      print = outline(s.pts, s.seed, -0.012);
+    const edge = outline(s.pts, s.seed),
+      torn = path(ragged(edge, s.seed, false)),
+      print = path(ragged(edge, s.seed, true));
     g.save();
     g.shadowColor = 'rgba(30,20,8,.55)';
     g.shadowBlur = 9;
@@ -154,9 +150,17 @@ export async function drawTicket(
     g.fillStyle = '#f7f3e8';
     g.fill(torn);
     g.restore();
+    g.clip(torn);
+    g.save();
     g.clip(print);
     g.scale(1, -1);
     g.drawImage(im, -hw, -1, hw * 2, 2);
+    g.restore();
+    // Каждый клочок мялся сам по себе, поэтому складки ложатся вместе с его поворотом.
+    if (paper) {
+      g.globalCompositeOperation = 'hard-light';
+      g.drawImage(paper, (x0 + x1) / 2 - 0.6, (y0 + y1) / 2 - 0.6, 1.2, 1.2);
+    }
     g.restore();
   });
   g.restore();
@@ -165,6 +169,12 @@ export async function drawTicket(
   g.fillRect(area, 0, stubW, H);
   g.fillStyle = '#ff4a3d';
   g.fillRect(area + 16, 16, stubW - 32, H - 32);
+  if (paper) {
+    g.save();
+    g.globalCompositeOperation = 'hard-light';
+    g.drawImage(paper, 0, 0, 260, 512, area, 0, stubW, H);
+    g.restore();
+  }
   g.fillStyle = '#141311';
   for (let y = 6; y < H; y += 17) g.fillRect(area - 2, y, 4, 9);
   g.save();

@@ -4,8 +4,7 @@ import type { Roll } from './scrap.ts';
 
 export interface RipTarget {
   sheet: number;
-  group: number;
-  inset: number;
+  /** Листы, сквозь дыры которых видно этот. */
   above: number[];
 }
 
@@ -53,7 +52,7 @@ export class Rip {
   }
 
   begin(): void {
-    this.prev = this.holes.snapshot(this.target.group);
+    this.prev = this.holes.snapshot(this.target.sheet);
     const back = this.fromEdge ? 0.1 : 0;
     const r = this.fromEdge ? 0.13 : 0.045;
     this.pts.push([this.grip[0] - this.T[0] * back, this.grip[1] - this.T[1] * back, r]);
@@ -65,11 +64,14 @@ export class Rip {
     const a = this.pts.at(-2),
       b = this.pts.at(-1);
     if (a && b)
-      this.holes.cut(this.target.group, a, b, { x: this.front[0], y: this.front[1], T: this.T });
+      this.holes.cut(this.target.sheet, a, b, {
+        above: this.target.above,
+        fold: { x: this.front[0], y: this.front[1], T: this.T },
+      });
   }
   /** Кусок ушёл целиком: дорезаем то, что пряталось под сгибом. */
   private open(): void {
-    this.holes.cutAll(this.target.group, this.pts);
+    this.holes.cutAll(this.target.sheet, this.pts, this.target.above);
   }
 
   private grow(step: number, narrow = 1): void {

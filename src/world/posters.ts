@@ -10,13 +10,8 @@ const LEVELS = { big: 5, small: 4 } as const;
 
 /** Что может понадобиться крупно, пока на стене лист cur: он сам, соседи и слой, видный в дыры. */
 export function around(cur: number): number[] {
-  const list =
-    cur < 5
-      ? [cur, cur + 1, 5, cur - 1, 6]
-      : cur === NOTES
-        ? [cur, BARE, LAST_YEAR, cur - 1]
-        : [cur, cur + 1, cur - 1, cur + 2];
-  return [...new Set(list)].filter((i) => i >= 0 && i <= BARE).slice(0, SLOTS);
+  const list = cur === NOTES ? [cur, BARE, LAST_YEAR, cur - 1] : [cur, cur + 1, cur - 1, cur + 2];
+  return list.filter((i) => i >= 0 && i <= BARE).slice(0, SLOTS);
 }
 
 /**

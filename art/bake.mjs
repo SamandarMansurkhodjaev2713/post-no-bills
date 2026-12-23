@@ -205,6 +205,23 @@ out['ply-s'] = await page.evaluate(async (src) => {
   c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
   return c.toDataURL('image/webp', 0.5);
 }, out.ply);
+// Свет на мятой бумаге, запечённый в серый: им подкрашены меню слоёв и билет, где сцены нет.
+out.paper = await page.evaluate(async (src) => {
+  const i = new Image();
+  i.src = src;
+  await i.decode();
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d');
+  g.drawImage(i, 0, 0, 512, 512);
+  const im = g.getImageData(0, 0, 512, 512), d = im.data;
+  for (let k = 0; k < d.length; k += 4) {
+    const l = 128 + (127.5 - d[k]) * 0.75 + (d[k + 1] - 127.5) * 0.95;
+    d[k] = d[k + 1] = d[k + 2] = Math.max(0, Math.min(255, l));
+  }
+  g.putImageData(im, 0, 0);
+  return c.toDataURL('image/webp', 0.6);
+}, out.relief);
 for (const [k, v] of Object.entries(out)) {
   const b = Buffer.from(v.split(',')[1], 'base64');
   writeFileSync(new URL(`../public/tex/${k}.webp`, import.meta.url), b);

@@ -1,5 +1,5 @@
 import { arrayTexture } from '../gl/gl.ts';
-import { GROUPS, PREV_SLOTS } from './journey.ts';
+import { BARE, PREV_SLOTS } from './journey.ts';
 import { clamp } from './math.ts';
 
 export type StrokePoint = [x: number, y: number, r: number];
@@ -11,8 +11,16 @@ interface Fold {
   T: readonly [number, number];
 }
 
+interface CutOptions {
+  /** Листы, сквозь дыры которых рвут. */
+  above?: readonly number[];
+  fold?: Fold | null;
+  send?: boolean;
+}
+
 /**
- * Дыры, прорванные рукой: по карте расстояний на каждый год.
+ * Дыры, прорванные рукой: по карте расстояний на каждый лист. Дыра принадлежит своему листу,
+ * поэтому следующий, когда до него дойдёт прокрутка, висит целым.
  * Карта лежит и в памяти (по ней ищем край бумаги), и в видеокарте.
  */
 export class Holes {
@@ -29,10 +37,9 @@ export class Holes {
   ) {
     this.w = portrait ? 300 : 512;
     this.h = portrait ? 512 : 300;
-    this.texture = arrayTexture(gl, gl.R8, this.w, this.h, GROUPS + PREV_SLOTS);
-    this.data = Array.from({ length: GROUPS }, () => new Uint8Array(this.w * this.h));
-    for (let i = 0; i < GROUPS + PREV_SLOTS; i++)
-      this.upload(i, this.data[0], 0, 0, this.w, this.h);
+    this.texture = arrayTexture(gl, gl.R8, this.w, this.h, BARE + PREV_SLOTS);
+    this.data = Array.from({ length: BARE }, () => new Uint8Array(this.w * this.h));
+    for (let i = 0; i < BARE + PREV_SLOTS; i++) this.upload(i, this.data[0], 0, 0, this.w, this.h);
   }
 
   private upload(
@@ -60,9 +67,15 @@ export class Holes {
   }
 
   /** Прорывает отрезок между двумя точками полосы. */
-  cut(group: number, a: StrokePoint, b: StrokePoint, fold: Fold | null = null, send = true): void {
-    const d = this.data[group];
+  cut(
+    sheet: number,
+    a: StrokePoint,
+    b: StrokePoint,
+    { above = [], fold = null, send = true }: CutOptions = {},
+  ): void {
+    const d = this.data[sheet];
     if (!d) return;
+    const over = above.flatMap((s) => this.data[s] ?? []);
     const px = this.w / (this.hw * 2),
       py = this.h / 2,
       m = Math.max(a[2], b[2]) + SPAN / 2;
@@ -81,26 +94,28 @@ export class Holes {
         if (fold && (qx - fold.x) * fold.T[0] + (qy - fold.y) * fold.T[1] > 0.012) continue;
         const k = clamp(((qx - a[0]) * dx + (qy - a[1]) * dy) / l);
         const s = a[2] + (b[2] - a[2]) * k - Math.hypot(qx - a[0] - dx * k, qy - a[1] - dy * k);
-        const v = clamp((s / SPAN + 0.5) * 255, 0, 255),
-          i = y * this.w + x;
+        const i = y * this.w + x;
+        // Глубже рвётся только то, что видно в дыру сверху.
+        let v = clamp((s / SPAN + 0.5) * 255, 0, 255);
+        for (const o of over) v = Math.min(v, o[i] ?? 0);
         if (v > (d[i] ?? 0)) d[i] = v;
       }
     }
-    if (send) this.upload(group, d, x0, y0, x1 - x0, y1 - y0);
+    if (send) this.upload(sheet, d, x0, y0, x1 - x0, y1 - y0);
   }
 
-  cutAll(group: number, pts: readonly StrokePoint[]): void {
+  cutAll(sheet: number, pts: readonly StrokePoint[], above: readonly number[]): void {
     for (let i = 0; i + 1 < pts.length; i++) {
       const a = pts[i],
         b = pts[i + 1];
-      if (a && b) this.cut(group, a, b, null, false);
+      if (a && b) this.cut(sheet, a, b, { above, send: false });
     }
-    this.upload(group, this.data[group], 0, 0, this.w, this.h);
+    this.upload(sheet, this.data[sheet], 0, 0, this.w, this.h);
   }
 
   /** Метры внутрь дыры, минус значит, что бумага на месте. */
-  at(group: number, x: number, y: number): number {
-    const d = this.data[group];
+  at(sheet: number, x: number, y: number): number {
+    const d = this.data[sheet];
     if (!d || Math.abs(x) > this.hw || Math.abs(y) > 1) return -SPAN / 2;
     const i = Math.min(this.w - 1, Math.floor(((x + this.hw) * this.w) / (this.hw * 2)));
     const j = Math.min(this.h - 1, Math.floor(((1 - y) * this.h) / 2));
@@ -108,10 +123,10 @@ export class Holes {
   }
 
   /** Снимок дыр до нового разрыва: в уже пустом месте второй раз бумагу не оторвать. */
-  snapshot(group: number): number {
+  snapshot(sheet: number): number {
     this.slot = (this.slot + 1) % PREV_SLOTS;
-    this.upload(GROUPS + this.slot, this.data[group], 0, 0, this.w, this.h);
-    return GROUPS + this.slot;
+    this.upload(BARE + this.slot, this.data[sheet], 0, 0, this.w, this.h);
+    return BARE + this.slot;
   }
 
   clear(): void {

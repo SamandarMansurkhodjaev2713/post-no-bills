@@ -18,7 +18,6 @@ import {
 /** Что нужно, чтобы нарисовать кусок бумаги где угодно: на тротуаре, в билете, после перезагрузки. */
 export interface ScrapData {
   sheet: number;
-  inset: number;
   pts: StrokePoint[];
   /** Сорвано рукой, а не прокруткой. */
   hand: boolean;

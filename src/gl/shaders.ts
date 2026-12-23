@@ -157,7 +157,7 @@ void main(){ gl_Position = vec4(aUv * 2. - 1., 0.999, 1.); }
 export const WALL_FRAG = /* glsl */ `${HEAD}${COMMON}
 uniform float uDpr;
 uniform int uCount;
-uniform vec4 uSheet[${MAX_SHEETS}];  // лист, состояние, группа ручных разрывов, отступ кромки
+uniform vec2 uSheet[${MAX_SHEETS}];  // лист, состояние
 uniform vec4 uJit[${MAX_SHEETS}];    // сдвиг, поворот, помятость
 uniform float uLeftMix;
 uniform sampler2D uPly;
@@ -181,11 +181,10 @@ vec3 ply(vec2 p, out vec3 n){
   return c;
 }
 
-float handHole(vec2 q, float group){
-  if (group < 0.) return -1.;
+float handHole(vec2 q, float sheet){
   vec2 uv = posterUv(q);
   if (abs(q.x) > uHalf.x || abs(q.y) > uHalf.y) return -1.;
-  return (texture(uHand, vec3(uv, group)).r - .5) * .2;
+  return (texture(uHand, vec3(uv, sheet)).r - .5) * .2;
 }
 
 void main(){
@@ -220,7 +219,8 @@ void main(){
   bool hit = false;
 
   for (int i = 0; i < uCount; i++) {
-    vec4 s = uSheet[i], j = uJit[i];
+    vec2 s = uSheet[i];
+    vec4 j = uJit[i];
     vec2 q = rot(q0 - j.xy - vec2(k * .004, k * .011 * sin(s.x * 3. + k)), j.z + k * .006 * cos(s.x * 5.));
     vec2 b = uHalf - abs(q);
     float cut = min(b.x, b.y) + (n1(q * 60. + s.x) - .5) * .003;
@@ -231,7 +231,7 @@ void main(){
       d = (texture(uLeft, vec3(posterUv(q), s.x)).r - .5) * .2 * uLeftMix - (1. - uLeftMix) + fib;
       torn = true;
     } else {
-      float hand = k == 0. ? handHole(q0, s.z) - s.w : -1.;
+      float hand = k == 0. ? handHole(q0, s.x) : -1.;
       if (-hand < d) { d = -hand + fib; torn = true; }
       if (s.y > 1.5) {
         float own = 1., ownS = 1., oth = 1.;
@@ -460,13 +460,13 @@ uniform int uPass;
 uniform int uMode;       // 0 лист целиком, 1 полоса от пальца, 2 корешок, 3 приподнятый край
 uniform int uPiece;
 uniform float uLeftOn;
-uniform vec4 uMine;      // лист, группа ручных разрывов, отступ, помятость
+uniform vec2 uMine;      // лист, помятость
 uniform vec3 uMyJit;
 uniform float uUnder;    // чей отпечаток остался на изнанке
 uniform int uStroke;
 uniform vec4 uPts[${MAX_STROKE}];  // точка, радиус
 uniform vec4 uStubBox;
-uniform vec4 uAbove;     // группы, сквозь дыры которых видно этот лист
+uniform vec4 uAbove;     // листы, сквозь дыры которых видно этот лист
 uniform float uPrev;     // снимок дыр до этого разрыва
 uniform float uFade;
 uniform float uFly;
@@ -504,13 +504,13 @@ void main(){
   if (uMode == 0) {
     if (vD < 0.) discard;
     if (uPieces > 1) d = band(uPiece, vQ);
-    if (k == 0.) d = min(d, -(hand(q0, uMine.y) - uMine.z) + fib);
+    if (k == 0.) d = min(d, -hand(q0, uMine.x) + fib);
     if (uStubs > 0 && k == 0. && abs(uMine.x - uStubGeo.x) < .5 && q.y < uStubGeo.y && ((uStubs >> int((q.x + uHalf.x) / uStubGeo.z)) & 1) == 1) discard;
     if (uLeftOn > .5) d = min(d, -((texture(uLeft, vec3(posterUv(q), uMine.x)).r - .5) * .2 + fib));
   } else if (uMode == 1) {
-    d = strip(q0) - uMine.z + fib;
-    if (vD < 0. && uFly < .5) d = min(d, hand(q0, uMine.y) - uMine.z + fib + .004);
-    if (uPrev >= 0.) d = min(d, -(hand(q0, uPrev) - uMine.z) + fib);
+    d = strip(q0) + fib;
+    if (vD < 0. && uFly < .5) d = min(d, hand(q0, uMine.x) + fib + .004);
+    if (uPrev >= 0.) d = min(d, -hand(q0, uPrev) + fib);
     for (int i = 0; i < 4; i++) if (uAbove[i] >= 0.) d = min(d, hand(q0, uAbove[i]) + .004);
   } else if (uMode == 2) {
     vec2 e = uStubBox.zw - abs(q - uStubBox.xy);
@@ -518,7 +518,7 @@ void main(){
     d = min(e.x, e.y) + teeth;
   } else {
     if (vD < 0.) discard;
-    d = min(d, -(hand(q0, uMine.y) - uMine.z) + fib);
+    d = min(d, -hand(q0, uMine.x) + fib);
   }
   float e = min(d, cut);
   if (uPass == 1) {
@@ -538,7 +538,7 @@ void main(){
   if (alpha < .02) discard;
   vec3 V = normalize(vec3(uEye, uView.w) - vP), N = normalize(vN);
   bool front = dot(N, V) > 0.;
-  vec3 r = reliefN(q, uMine.x + 1., uMine.w);
+  vec3 r = reliefN(q, uMine.x + 1., uMine.y);
   vec3 side = normalize(cross(vec3(0., 1., .02), N)), upv = cross(N, side);
   vec3 n = normalize(N + (side * r.x + upv * r.y) * .9);
   vec2 uv = posterUv(q);

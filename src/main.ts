@@ -3,6 +3,7 @@ import type { Lang } from './content/types.ts';
 import { load, save, saveLang, seen } from './store.ts';
 import { Layers } from './ui/layers.ts';
 import { Stubs } from './ui/stubs.ts';
+import { BARE, below } from './world/journey.ts';
 import type { World } from './world/world.ts';
 
 const root = document.documentElement;
@@ -73,7 +74,7 @@ async function start(): Promise<void> {
         const key = `pnb:scraps:${shape()}` as const;
         save(key, [...load(key, []), s].slice(-24));
         void ticket();
-        const under = leaves[s.sheet <= 4 ? 5 : s.sheet + 1]?.querySelector('h3, h2')?.textContent;
+        const under = leaves[below(s.sheet)]?.querySelector('h3, h2, .end__told')?.textContent;
         say.textContent = `${say.dataset.torn ?? ''} ${under ?? ''}`;
       },
       onChange: () => {
@@ -134,7 +135,7 @@ async function start(): Promise<void> {
 
   const now = Math.floor(stageNow());
   const intro = root.classList.contains('first');
-  const first = intro ? [5, 0] : [now, Math.min(now + 1, 16)];
+  const first = intro ? [BARE, 0] : [now, Math.min(now + 1, BARE)];
   await world.loadFirst(first);
   world.setStage(stageNow(), true);
 

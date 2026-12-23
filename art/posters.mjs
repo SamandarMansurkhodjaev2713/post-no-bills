@@ -37,6 +37,7 @@ for (const [lang, T] of [['en', en], ['ru', ru]])
       const q = id === 'bare' ? 0.7 : 0.62;
       const url = await page.evaluate(
         ([id, T, W, H, P, G, q, k]) => {
+          document.documentElement.lang = T.lang;
           const full = window.drawPoster(id, T, W, H, P, G);
           if (k === 1) return full.toDataURL('image/webp', q);
           const c = document.createElement('canvas');

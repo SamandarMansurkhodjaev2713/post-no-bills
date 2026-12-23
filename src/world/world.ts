@@ -22,10 +22,9 @@ import {
 import { Holes, type StrokePoint } from './holes.ts';
 import {
   BARE,
+  below,
   DWELL,
   foldAt,
-  groupOf,
-  insetOf,
   jitterOf,
   LAST_YEAR,
   NOTES,
@@ -43,8 +42,9 @@ import { Scrap, type Roll, type ScrapData } from './scrap.ts';
 
 export interface SavedRip {
   s: number;
-  i: number;
   p: StrokePoint[];
+  /** Сквозь дыры каких листов рвали. */
+  a?: number[];
   /** Направление висящего лоскута; нет, если кусок оторвался. */
   h?: V2;
 }
@@ -263,14 +263,14 @@ export class World {
   }
 
   private restore(s: SavedRip): void {
-    const g = groupOf(s.s);
-    this.holes?.cutAll(g, s.p);
+    const above = s.a ?? [];
+    this.holes?.cutAll(s.s, s.p, above);
     if (!s.h || !this.holes || !this.layout) return;
     const first = s.p[0],
       last = s.p.at(-1);
     if (!first || !last) return;
     const r = new Rip(
-      { sheet: s.s, group: g, inset: s.i, above: [] },
+      { sheet: s.s, above },
       [first[0], first[1]],
       s.h,
       true,
@@ -364,7 +364,7 @@ export class World {
             y + Math.sin(a + R() * 0.7) * j * r * 0.75,
             r * (j === 3 ? 0.4 : 0.8 + R() * 0.4),
           ]);
-          const data: ScrapData = { sheet: i, inset: 0, pts, hand: false, seed: i * 31 + k };
+          const data: ScrapData = { sheet: i, pts, hand: false, seed: i * 31 + k };
           const roll: Roll | null = instant
             ? null
             : { T: [0, -1], c: y + 0.2, r: 0.1, th: 1.4, anchor: [0, 0], span: 0, ripple: 0 };
@@ -383,17 +383,14 @@ export class World {
     return l ? [(x - l.cx) / l.ppm, (l.cy - y) / l.ppm] : [0, 0];
   }
 
-  /** Какой лист виден в точке и сквозь дыры каких лет. */
+  /** Какой лист виден в точке и сквозь дыры каких листов. */
   private target(q: V2): RipTarget | null {
     const { holes, layout: l } = this;
     if (!holes || !l || Math.abs(q[0]) > l.hw || Math.abs(q[1]) > 1) return null;
     const above: number[] = [];
     for (const s of this.order2027()) {
-      const g = groupOf(s);
-      if (g < 0) return null;
-      if (holes.at(g, q[0], q[1]) - insetOf(s) < 0)
-        return { sheet: s, group: g, inset: insetOf(s), above: [...above].slice(-4) };
-      if (!above.includes(g)) above.push(g);
+      if (holes.at(s, q[0], q[1]) < 0) return { sheet: s, above };
+      above.push(s);
     }
     return null;
   }
@@ -427,11 +424,11 @@ export class World {
           T = n;
           p = [q[0] - n[0] * d, q[1] - n[1] * d];
         }
-    const d = -(holes.at(t.group, q[0], q[1]) - t.inset);
+    const d = -holes.at(t.sheet, q[0], q[1]);
     if (d < Math.min(best, 0.095)) {
       const e = 0.02;
-      const gx = holes.at(t.group, q[0] + e, q[1]) - holes.at(t.group, q[0] - e, q[1]);
-      const gy = holes.at(t.group, q[0], q[1] + e) - holes.at(t.group, q[0], q[1] - e);
+      const gx = holes.at(t.sheet, q[0] + e, q[1]) - holes.at(t.sheet, q[0] - e, q[1]);
+      const gy = holes.at(t.sheet, q[0], q[1] + e) - holes.at(t.sheet, q[0], q[1] - e);
       const g = Math.hypot(gx, gy);
       if (g > 1e-3) {
         T = [-gx / g, -gy / g];
@@ -559,7 +556,12 @@ export class World {
       else if (r.phase === 'spring' || r.phase === 'hanging') {
         this.o.events.onSpeed(0);
         this.hanging.push(r);
-        this.saved.push({ s: r.target.sheet, i: r.target.inset, p: r.pts.map(round), h: [...r.T] });
+        this.saved.push({
+          s: r.target.sheet,
+          p: r.pts.map(round),
+          a: r.target.above,
+          h: [...r.T],
+        });
         this.rip = null;
         this.o.events.onChange();
       }
@@ -575,7 +577,6 @@ export class World {
     if (!l) return;
     const data: ScrapData = {
       sheet: r.target.sheet,
-      inset: r.target.inset,
       pts: r.pts.map(round),
       hand: true,
       seed: (this.order * 977) % 99991,
@@ -591,7 +592,7 @@ export class World {
       if (i < 0) break;
       this.scraps.splice(i, 1);
     }
-    this.saved.push({ s: data.sheet, i: data.inset, p: data.pts });
+    this.saved.push({ s: data.sheet, p: data.pts, a: r.target.above });
     this.o.events.onDetach(data);
     this.o.events.onChange();
   }
@@ -627,7 +628,6 @@ export class World {
       const [x, y, hx, hy] = this.stubBox(drop);
       const data: ScrapData = {
         sheet: TICKETS,
-        inset: 0,
         pts: [
           [x, y + hy - hx, hx],
           [x, y - hy + hx, hx],
@@ -857,18 +857,20 @@ export class World {
     const folds = pieces.map((p) => foldAt(p, intro ? intro.t : t, box, pasting));
     const tearing = t > 0 || intro !== null;
 
-    // Стопка сверху вниз: лист, состояние (0 цел, 1 снят, 2 рвётся, 3 клеится), группа, отступ.
-    const rows: [number, number, number, number][] = [];
+    // Стопка сверху вниз: лист и состояние (0 цел, 1 снят, 2 рвётся, 3 клеится).
+    const rows: [number, number][] = [];
     const add = (s: number, state: number): void => {
-      rows.push([s, state, groupOf(s), insetOf(s)]);
+      rows.push([s, state]);
     };
     if (intro) add(0, 3);
     if (cur >= TICKETS || (cur === LAST_YEAR && t > 0))
       for (let i = TICKETS; i <= NOTES; i++)
         add(i, cur === LAST_YEAR ? 3 : i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
-    for (let i = intro ? 5 : 0; i <= LAST_YEAR; i++) {
+    for (let i = intro ? 1 : 0; i <= LAST_YEAR; i++) {
       const last = i === LAST_YEAR;
-      if (last && cur >= LAST_YEAR) add(i, cur === BARE ? 1 : cur === NOTES && t > 0 ? 2 : 0);
+      // Новую афишу клеят на ободранную стену: старой даты в первом кадре быть не должно.
+      if (intro) add(i, 1);
+      else if (last && cur >= LAST_YEAR) add(i, cur === BARE ? 1 : cur === NOTES && t > 0 ? 2 : 0);
       else add(i, i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
     }
 
@@ -950,10 +952,10 @@ export class World {
     this.bind(6, gl.TEXTURE_2D, this.pave);
     this.bind(7, gl.TEXTURE_2D, this.shadowTex);
     this.bind(8, gl.TEXTURE_2D, this.ticket);
-    const sheet = new Float32Array(MAX_SHEETS * 4),
+    const sheet = new Float32Array(MAX_SHEETS * 2),
       jit = new Float32Array(MAX_SHEETS * 4);
     rows.forEach((r, i) => {
-      sheet.set(r, i * 4);
+      sheet.set(r, i * 2);
       jit.set(jitterOf(r[0]), i * 4);
     });
     const spot = l.portrait ? TICKET_SPOT.port : TICKET_SPOT.land,
@@ -1033,14 +1035,14 @@ export class World {
     this.programs.paper.use();
   }
 
-  private paperBase(pass: number, sheet: number, inset: number, roll: Roll, lift: number): void {
+  private paperBase(pass: number, sheet: number, roll: Roll, lift: number): void {
     const p = this.programs.paper,
       j = jitterOf(sheet);
     p.setAll({
       uPass: pass,
-      uMine: [sheet, groupOf(sheet), inset, j[3]],
+      uMine: [sheet, j[3]],
       uMyJit: [j[0], j[1], j[2]],
-      uUnder: sheet === NOTES ? LAST_YEAR : sheet === LAST_YEAR ? -1 : sheet + 1,
+      uUnder: sheet === LAST_YEAR ? -1 : below(sheet),
       uRoll: [roll.T[0], roll.T[1], roll.c, roll.r],
       uRollB: [roll.th, roll.span, roll.ripple, lift],
       uAnchor: roll.anchor,
@@ -1077,7 +1079,6 @@ export class World {
     this.paperBase(
       pass,
       s,
-      insetOf(s),
       {
         T: piece.dir,
         c: fold,
@@ -1110,9 +1111,9 @@ export class World {
       ys = r.pts.flatMap((p) => [p[1] - p[2], p[1] + p[2]]);
     const x = Math.min(...xs) - 0.02,
       y = Math.min(...ys) - 0.02;
-    this.paperBase(pass, r.target.sheet, r.target.inset, r.roll(), 0.003);
+    this.paperBase(pass, r.target.sheet, r.roll(), 0.003);
     this.strokes(r.pts);
-    const a = r.target.above;
+    const a = r.target.above.slice(-4);
     this.programs.paper.setAll({
       uPrev: r.prev,
       uAbove: [a[0] ?? -1, a[1] ?? -1, a[2] ?? -1, a[3] ?? -1],
@@ -1125,7 +1126,6 @@ export class World {
     this.paperBase(
       pass,
       h.sheet,
-      insetOf(h.sheet),
       {
         T: h.T,
         c: h.lift,
@@ -1147,7 +1147,6 @@ export class World {
     this.paperBase(
       pass,
       TICKETS,
-      0,
       this.stubRoll(i, Math.max(0.01, (this.stubLift[i] ?? 0) + wind)),
       0.003,
     );
@@ -1168,7 +1167,7 @@ export class World {
       roll.c = c + (anchor[0] - s.center[0]) * T[0] + (anchor[1] - s.center[1]) * T[1];
       roll.anchor = s.center;
     }
-    this.paperBase(pass, s.data.sheet, s.data.inset, roll, 0.003);
+    this.paperBase(pass, s.data.sheet, roll, 0.003);
     if (stub >= 0) this.programs.paper.setAll({ uMode: 2, uStubBox: this.stubBox(stub) });
     else this.strokes(s.data.pts);
     const e = s.free * s.free * (3 - 2 * s.free),

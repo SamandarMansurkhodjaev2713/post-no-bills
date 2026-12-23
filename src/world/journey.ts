@@ -27,13 +27,9 @@ export const BARE = 16;
 /** Сколько своей секции лист висит целым, прежде чем прокрутка возьмётся за край. */
 export const DWELL = 0.4;
 
-/** Листы одного года клеили мокрыми друг на друга, руками они отрываются пачкой. */
-export const groupOf = (sheet: number): number =>
-  sheet <= 4 ? 0 : sheet <= LAST_YEAR ? sheet - 4 : sheet <= NOTES ? 9 : -1;
-/** В пачке нижний лист рвётся на палец уже верхнего, и на кромке видны слои. */
-export const insetOf = (sheet: number): number =>
-  sheet <= 4 ? sheet * 0.013 : sheet >= TICKETS ? (sheet - TICKETS) * 0.013 : 0;
-export const GROUPS = 10;
+/** Что открывается под листом: под последней запиской снова 2019 год, под ним фанера. */
+export const below = (sheet: number): number =>
+  sheet === NOTES ? LAST_YEAR : sheet === LAST_YEAR ? BARE : sheet + 1;
 export const PREV_SLOTS = 3;
 
 export interface Piece {

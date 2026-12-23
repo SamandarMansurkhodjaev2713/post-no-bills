@@ -15,6 +15,8 @@
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
+    // Без языка холст берёт у кириллицы болгарские формы: «д» как g, «т» как m.
+    c.lang = document.documentElement.lang;
     return c;
   };
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -215,10 +217,11 @@
   const day = (idx) => (T, W, H, P) => {
     const d = T.programme.days[idx], m = P ? 48 : 70, p = new Print(W, H, PAPER);
     const S = [
-      { flood: null, num: RED, disc: BLUE, text: BLACK, cx: P ? 0.1 : 0.06, cy: P ? 0.46 : 1.02, r: P ? 0.62 : 0.72 },
-      { flood: BLUE, num: null, disc: RED, text: null, cx: P ? 0.62 : 0.29, cy: P ? 0.24 : 0.52, r: P ? 0.6 : 0.6 },
-      { flood: RED, num: BLUE, disc: null, text: BLACK, cx: P ? 0.82 : 0.4, cy: P ? 0.1 : 0.1, r: P ? 0.8 : 0.82 },
-      { flood: null, num: BLUE, disc: RED, text: BLACK, cx: P ? 0.5 : 0.27, cy: P ? 0.42 : 0.98, r: P ? 0.66 : 0.88 },
+      // Четверг синий: он открывается в первой же дыре, и рядом с красной афишей его видно сразу.
+      { cx: P ? 0.62 : 0.29, cy: P ? 0.24 : 0.52, r: 0.6 },
+      { cx: P ? 0.1 : 0.06, cy: P ? 0.46 : 1.02, r: P ? 0.62 : 0.72 },
+      { cx: P ? 0.82 : 0.4, cy: 0.1, r: P ? 0.8 : 0.82 },
+      { cx: P ? 0.5 : 0.27, cy: P ? 0.42 : 0.98, r: P ? 0.66 : 0.88 },
     ][idx];
     const cx = S.cx * W, cy = S.cy * H, R = S.r * (P ? W : H);
     const NB = P ? [m, 150, W - m * 2, 500] : [m, 178, 960, H - 178 - 70];
@@ -232,11 +235,11 @@
     const number = (g, cut) => box(g, d.num, F.league, ...NB, { sx: P ? 1.35 : 1.12, cut });
     // Под именами растра нет: на телефоне он кончается над списком, на большом листе сбоку от него.
     const clip = (g) => { g.beginPath(); if (P) g.rect(22, 22, W - 44, top - 52); else g.rect(22, 22, idx === 2 ? nx - 62 : W - 44, H - 44); g.clip(); };
-    if (idx === 0) {
+    if (idx === 1) {
       p.ink(BLUE, (g) => { clip(g); dots(g, 0, 0, W, H, P ? 13 : 16, 1.1, cone(cx, cy, R, -0.9)); }, { alpha: 0.92 });
       p.ink(RED, (g) => { number(g); }, { dx: 4, dy: 3 });
       p.ink(BLACK, (g) => { head(g); headR(g); acts(g); });
-    } else if (idx === 1) {
+    } else if (idx === 0) {
       p.ink(RED, (g) => { clip(g); dots(g, NB[0], NB[1], NB[2], NB[3], P ? 13 : 16, 0.4, cone(cx, cy, R, -1.4)); });
       p.ink(BLUE, (g) => { p.flood(g); number(g, true); head(g, true); headR(g, true); acts(g, true); }, { dx: 3, dy: -2 });
     } else if (idx === 2) {
@@ -272,6 +275,8 @@
         g.stroke();
       }
       g.restore();
+      // Дождь не перечёркивает мелкие строки.
+      if (!P) g.clearRect(60, 876, 640, 250);
       const a = at(0), b = at(1), rw = P ? 34 : 44;
       g.beginPath();
       for (const k of ['l', 'r']) {
@@ -390,7 +395,7 @@
       } else {
         para(g, Y.acts.join(', '), (z) => F.any(z, 800), 43, m, y, 1230, 1.2);
         row(g, Y.dates, (z) => F.any(z, 900), 52, 1380, y + 44, W - 1380 - m);
-        para(g, Y.note, (z) => F.any(z, 600), 30, 1380, y + 72, W - 1380 - m, 1.25);
+        para(g, Y.note, (z) => F.any(z, 600), 27, 1380, y + 66, W - 1380 - m, 1.22);
       }
     }, { dx: 4, dy: -3, mode: 'source-over' });
     return p.c;
@@ -843,7 +848,7 @@
 
   art.map = (T, W, H, P) => {
     const p = new Print(W, H, PAPER), m = P ? 48 : 70;
-    const s = P ? 1.42 : 1.98, ox = P ? -20 : W - 640 * 1.98 - 6, oy = P ? 232 : 96;
+    const s = P ? 1.42 : 1.98, ox = P ? -20 : W - 640 * 1.98 - 6, oy = P ? 150 : 96;
     const X = (x) => ox + x * s, Yy = (y) => oy + y * s;
     const water = (g) => {
       g.beginPath();
@@ -865,7 +870,7 @@
       g.stroke(new Path2D(`M${X(250)} ${Yy(92)}L${X(300)} ${Yy(232)}M${X(330)} ${Yy(70)}L${X(352)} ${Yy(220)}M${X(210)} ${Yy(200)}L${X(20)} ${Yy(280)}M${X(500)} ${Yy(30)}L${X(520)} ${Yy(160)}M${X(560)} ${Yy(20)}L${X(590)} ${Yy(176)}M${X(20)} ${Yy(130)}L${X(180)} ${Yy(90)}M${X(110)} ${Yy(320)}L${X(150)} ${Yy(455)}M${X(260)} ${Yy(340)}L${X(330)} ${Yy(316)}`));
       g.restore();
     };
-    const area = (g) => { g.beginPath(); g.rect(P ? 22 : 640, 22, P ? W - 44 : W - 662, (P ? 1010 : H - 22) - 22); g.clip(); };
+    const area = (g) => { g.beginPath(); g.rect(P ? 22 : 640, 22, P ? W - 44 : W - 662, (P ? 842 : H - 22) - 22); g.clip(); };
     p.ink(RED, (g) => {
       area(g);
       g.fillRect(0, 0, W, H);
@@ -908,10 +913,10 @@
       if (P) {
         row(g, T.map.title, F.league, 128, m, 156, W - m * 2);
         V.forEach((v, i) => {
-          const y = 1112 + i * 88;
+          const y = 938 + i * 126;
           row(g, String(i + 1), F.league, 80, m, y, 50);
-          row(g, v.name, F.league, 80, m + 62, y, 330);
-          row(g, v.what, (z) => F.text(z, 600), 38, m + 410, y - 8, W - m * 2 - 410);
+          row(g, v.name, F.league, 80, m + 64, y, W - m * 2 - 64);
+          row(g, v.what, (z) => F.text(z, 600), 42, m + 64, y + 40, W - m * 2 - 64);
         });
       } else {
         const ws = T.map.title.split(/, | /);
@@ -922,7 +927,7 @@
         V.forEach((v, i) => {
           const y = Math.max(y0 + 90, 530) + i * 122;
           row(g, `${i + 1}. ${v.name}`, F.league, 84, m, y, 540);
-          row(g, v.what, (z) => F.text(z, 600), 36, m, y + 42, 540);
+          row(g, v.what, (z) => F.text(z, 600), 42, m, y + 44, 540);
         });
       }
     });
@@ -946,10 +951,13 @@
         }
       } else {
         const cw = (W - m * 2 - 90) / 2;
+        // Второй ряд встаёт под самой длинной запиской первого, какой бы язык ни был.
+        let y = 440, low = y;
         T.notes.items.forEach((n, i) => {
-          const x = m + (i % 2) * (cw + 90), y = 470 + Math.floor(i / 2) * 350;
-          row(g, n.head, F.league, 136, x, y + 100, cw, { cut: true });
-          para(g, n.text, (z) => F.text(z, 600), 47, x, y + 134, cw, 1.27, { cut: true });
+          const x = m + (i % 2) * (cw + 90);
+          if (i % 2 === 0) y = i ? low + 44 : y;
+          row(g, n.head, F.league, 130, x, y + 100, cw, { cut: true });
+          low = Math.max(low, para(g, n.text, (z) => F.text(z, 600), 47, x, y + 130, cw, 1.24, { cut: true }));
         });
       }
     });

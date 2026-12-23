@@ -2,6 +2,32 @@ import gsap from 'gsap';
 import type { Sound } from '../sound.ts';
 import type { LightMode } from '../world/light.ts';
 import type { World } from '../world/world.ts';
+import { fibre, tear } from './torn.ts';
+
+/** Рвёт полосу по диагонали: белая бумага снаружи, краска чуть глубже. Края в пикселях, иначе у больших полос рваньё крупнее. */
+function rough(li: HTMLElement, i: number): void {
+  const size = li.offsetWidth,
+    a = li.querySelector<HTMLElement>('a'),
+    print = li.querySelector<HTMLElement>('i');
+  if (!a || !print || !size) return;
+  // Метр в этом масштабе равен 520 пикселям: зерно рваного края такое же, как на стене.
+  const metre = 520,
+    long = (size * Math.SQRT2) / metre,
+    n = Math.round(long * 130);
+  const cut = (inner: boolean): string => {
+    const pts = ['100% 0'];
+    for (let k = n; k >= 0; k--) {
+      const s = (k / n) * long,
+        d = (tear(s, i * 17 + 2) * 1.5 + (inner ? 0.004 + fibre(s, i * 17 + 2) : 0)) * metre,
+        at = (k / n) * size,
+        o = d * Math.SQRT1_2;
+      pts.push(`${(at + o).toFixed(1)}px ${(at - o).toFixed(1)}px`);
+    }
+    return `polygon(${pts.join()})`;
+  };
+  a.style.clipPath = cut(false);
+  print.style.clipPath = cut(true);
+}
 
 /** Меню: угол стены отгибается, и видны все девять лет сразу. */
 export class Layers {
@@ -60,6 +86,7 @@ export class Layers {
     opener.setAttribute('aria-expanded', 'true');
     document.documentElement.style.overflow = 'hidden';
     const li = box.querySelectorAll('li');
+    li.forEach(rough);
     gsap.killTweensOf([box, li]);
     if (this.still) gsap.fromTo(box, { opacity: 0 }, { opacity: 1, duration: 0.18 });
     else {
