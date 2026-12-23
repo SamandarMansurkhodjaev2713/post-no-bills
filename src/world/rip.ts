@@ -71,7 +71,7 @@ export class Rip {
   }
   /** Кусок ушёл целиком: дорезаем то, что пряталось под сгибом. */
   private open(): void {
-    this.holes.cutAll(this.target.sheet, this.pts, this.target.above);
+    this.holes.cutLater(this.target.sheet, this.pts, this.target.above);
   }
 
   private grow(step: number, narrow = 1): void {

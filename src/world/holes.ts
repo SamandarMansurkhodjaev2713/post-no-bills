@@ -29,6 +29,10 @@ export class Holes {
   readonly texture: WebGLTexture;
   private readonly data: Uint8Array[];
   private slot = 0;
+  /** Листы, на которых уже есть хоть одна дыра. */
+  private readonly touched = new Set<number>();
+  /** Отрезки, которые дорежем в следующих кадрах. */
+  private readonly later: { sheet: number; a: StrokePoint; b: StrokePoint; above: number[] }[] = [];
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -75,6 +79,7 @@ export class Holes {
   ): void {
     const d = this.data[sheet];
     if (!d) return;
+    this.touched.add(sheet);
     const over = above.flatMap((s) => this.data[s] ?? []);
     const px = this.w / (this.hw * 2),
       py = this.h / 2,
@@ -113,6 +118,23 @@ export class Holes {
     this.upload(sheet, this.data[sheet], 0, 0, this.w, this.h);
   }
 
+  /**
+   * То же для полосы, которую только что оторвали. Почти всё уже вырезано по дороге,
+   * остались обрезки под сгибом, поэтому идём с конца и по нескольку отрезков за кадр.
+   */
+  cutLater(sheet: number, pts: readonly StrokePoint[], above: readonly number[]): void {
+    for (let i = pts.length - 1; i > 0; i--) {
+      const a = pts[i - 1],
+        b = pts[i];
+      if (a && b) this.later.push({ sheet, a: [...a], b: [...b], above: [...above] });
+    }
+    this.step();
+  }
+  step(): boolean {
+    for (const { sheet, a, b, above } of this.later.splice(0, 4)) this.cut(sheet, a, b, { above });
+    return this.later.length > 0;
+  }
+
   /** Метры внутрь дыры, минус значит, что бумага на месте. */
   at(sheet: number, x: number, y: number): number {
     const d = this.data[sheet];
@@ -124,16 +146,20 @@ export class Holes {
 
   /** Снимок дыр до нового разрыва: в уже пустом месте второй раз бумагу не оторвать. */
   snapshot(sheet: number): number {
+    if (!this.touched.has(sheet)) return -1;
     this.slot = (this.slot + 1) % PREV_SLOTS;
     this.upload(BARE + this.slot, this.data[sheet], 0, 0, this.w, this.h);
     return BARE + this.slot;
   }
 
   clear(): void {
+    this.later.length = 0;
     this.data.forEach((d, i) => {
+      if (!this.touched.has(i)) return;
       d.fill(0);
       this.upload(i, d, 0, 0, this.w, this.h);
     });
+    this.touched.clear();
   }
 
   dispose(): void {

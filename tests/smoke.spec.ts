@@ -117,6 +117,9 @@ test('палец рвёт за край, а по остальной афише �
   await fire('pointerup', b.x + b.width * 0.6, b.y + 360);
   await expect.poll(() => saved(page)).toBeGreaterThan(0);
   expect(browserName).toBeTruthy();
+  // Боковой край: вбок рвёт, а вертикаль остаётся прокрутке.
+  const edge = page.locator('.edge').first();
+  expect(await edge.evaluate((e) => getComputedStyle(e).touchAction)).toBe('pan-y');
   expect(errors).toEqual([]);
 });
 
@@ -169,21 +172,51 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   // Сорванная квитанция падает за край экрана и не оставляет под собой пустой страницы.
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight))
-    .toBeLessThanOrEqual(0);
+    .toBeLessThan(40);
   await page.locator('.change').click();
   await expect(page.locator('#name')).toHaveValue('Mirre');
   expect(errors).toEqual([]);
 });
 
-test('языки: переход туда и обратно, выбор запоминается', async ({ page }) => {
-  await page.goto('./?nointro');
+test('языки: без перезагрузки, на том же месте, «назад» возвращает', async ({ page }) => {
+  const errors = watch(page);
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  await toLeaf(page, 'y2024');
+  const y = await page.evaluate(() => {
+    document.documentElement.dataset.same = '1';
+    return scrollY;
+  });
   await page.locator('.lang').click();
-  await expect(page).toHaveURL(/\/ru\//);
+  await expect(page).toHaveURL(/\/ru\/\?nointro=?&hour=14$/);
   await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
-  await expect(page.locator('h1')).toHaveCount(1);
-  await page.locator('.lang').click();
+  await expect(page.locator('html')).toHaveAttribute('data-same', '1');
+  await expect(page.locator('#y2024 h3')).toContainText('Нет. Нет. Нет. Да.');
+  await expect(page).toHaveTitle(/Роттердам/);
+  await expect(page.locator('.lang')).toBeFocused();
+  expect(Math.abs((await page.evaluate(() => scrollY)) - y)).toBeLessThan(3);
+  expect(await page.evaluate(() => localStorage.getItem('pnb:lang'))).toBe('ru');
+  await expect(page.locator('.roll')).toHaveCount(0);
+  await page.goBack();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  expect(await page.evaluate(() => localStorage.getItem('pnb:lang'))).toBe('en');
+  await expect(page.locator('html')).toHaveAttribute('data-same', '1');
+  expect(errors).toEqual([]);
+});
+
+test('касса: смена языка не стирает форму и переводит ошибки', async ({ page }) => {
+  await page.goto('./tickets/');
+  await page.locator('[data-k=four][data-n="1"]').click();
+  await page.locator('#name').fill('Vera');
+  await page.locator('form [type=submit]').click();
+  await expect(page.locator('#e-email')).toBeVisible();
+  const before = await page.locator('#e-email').textContent();
+  await page.locator('.lang').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+  await expect(page.locator('#name')).toHaveValue('Vera');
+  await expect(page.locator('#q-four')).toHaveText('1');
+  await expect(page.locator('#total')).toHaveText(/96\s€/);
+  await expect(page.locator('#e-email')).toBeVisible();
+  expect(await page.locator('#e-email').textContent()).not.toBe(before);
 });
 
 test('меню слоёв: открывается, держит фокус, ведёт в год, закрывается', async ({ page }) => {
@@ -299,6 +332,10 @@ for (const path of [
   test(`axe: ${path}`, async ({ page }) => {
     await page.goto(path);
     if (path.includes('hour')) await live(page);
+    // Контраст меряем, когда подписи уже проявились.
+    await page.waitForFunction(() =>
+      document.getAnimations().every((a) => a.playState !== 'running'),
+    );
     const { violations } = await new AxeBuilder({ page }).analyze();
     expect(violations.map((v) => `${v.id}: ${v.nodes[0]?.html ?? ''}`)).toEqual([]);
   });

@@ -1,7 +1,8 @@
 import { drawTicket, type TicketText } from './collage.ts';
 import type { DayId, Lang } from './content/types.ts';
 import { PRICE } from './price.ts';
-import { load, save, saveLang } from './store.ts';
+import { load, save } from './store.ts';
+import { Tongue } from './ui/tongue.ts';
 
 const root = document.documentElement;
 const $ = <T extends Element>(s: string): T => {
@@ -9,14 +10,10 @@ const $ = <T extends Element>(s: string): T => {
   if (!e) throw new Error(s);
   return e;
 };
-const lang = root.lang as Lang,
-  base = root.dataset.root ?? './';
+let lang = root.lang as Lang;
+const base = new URL(root.dataset.root ?? './', location.href).href;
 const MAX = 9,
   STUBS_OF_KIND = 3;
-
-document.querySelectorAll<HTMLAnchorElement>('[data-lang]').forEach((a) => {
-  a.addEventListener('click', () => saveLang(a.dataset.lang as Lang));
-});
 
 const form = $<HTMLFormElement>('form'),
   done = $<HTMLElement>('.done'),
@@ -98,15 +95,15 @@ function show(): void {
     : word('label');
 }
 
-function fail(
-  id: 'qty' | 'name' | 'email' | 'pay',
-  message: string | null,
-  field?: HTMLElement,
-): void {
+type Fault = 'qty' | 'name' | 'email' | 'pay';
+const faults = new Set<Fault>();
+function fail(id: Fault, wrong: boolean, field?: HTMLElement): void {
   const p = $<HTMLElement>(`#e-${id}`);
-  p.hidden = message === null;
-  p.textContent = message ?? '';
-  if (field && message !== null) field.setAttribute('aria-invalid', 'true');
+  if (wrong) faults.add(id);
+  else faults.delete(id);
+  p.hidden = !wrong;
+  p.textContent = wrong ? word(id) : '';
+  if (field && wrong) field.setAttribute('aria-invalid', 'true');
   else field?.removeAttribute('aria-invalid');
 }
 
@@ -119,7 +116,7 @@ form.addEventListener('click', (e) => {
   show();
   if (b.disabled) form.querySelector<HTMLButtonElement>(`[data-k=${k}]:not(:disabled)`)?.focus();
   toWall();
-  if (sum()) fail('qty', null);
+  if (sum()) fail('qty', false);
   void paint();
 });
 day.addEventListener('change', () => {
@@ -127,11 +124,11 @@ day.addEventListener('change', () => {
   void paint();
 });
 person.addEventListener('input', () => {
-  if (person.value.trim()) fail('name', null, person);
+  if (person.value.trim()) fail('name', false, person);
   void paint();
 });
 email.addEventListener('input', () => {
-  if (email.validity.valid) fail('email', null, email);
+  if (email.validity.valid) fail('email', false, email);
 });
 
 let busy = false;
@@ -142,17 +139,16 @@ form.addEventListener('submit', (e) => {
   const check = (
     id: 'qty' | 'name' | 'email',
     ok: boolean,
-    message: string,
     target: HTMLElement,
     field?: HTMLElement,
   ): void => {
-    fail(id, ok ? null : message, field);
+    fail(id, !ok, field);
     if (!ok) wrong.push(target);
   };
-  check('qty', sum() > 0, word('qty'), $<HTMLElement>('[data-k=one][data-n="1"]'));
-  check('name', person.value.trim() !== '', word('name'), person, person);
-  check('email', email.value !== '' && email.validity.valid, word('email'), email, email);
-  fail('pay', null);
+  check('qty', sum() > 0, $<HTMLElement>('[data-k=one][data-n="1"]'));
+  check('name', person.value.trim() !== '', person, person);
+  check('email', email.value !== '' && email.validity.valid, email, email);
+  fail('pay', false);
   if (wrong[0]) {
     wrong[0].focus();
     return;
@@ -168,7 +164,7 @@ form.addEventListener('submit', (e) => {
     show();
     if (decline.checked) {
       decline.checked = false;
-      fail('pay', word('pay'));
+      fail('pay', true);
       $<HTMLElement>('#e-pay').focus();
       return;
     }
@@ -176,9 +172,12 @@ form.addEventListener('submit', (e) => {
   }, 1300);
 });
 
+function receipt(): void {
+  $<HTMLElement>('.done__sum').textContent = [...bought(), euro(sum())].join(', ');
+}
 async function finish(): Promise<void> {
   await paint();
-  $<HTMLElement>('.done__sum').textContent = [...bought(), euro(sum())].join(', ');
+  receipt();
   slip.classList.add('paid');
   form.inert = true;
   done.hidden = false;
@@ -216,6 +215,24 @@ addEventListener('pageshow', (e) => {
   void paint();
 });
 open();
+new Tongue(
+  {
+    scraps: '.bar .lang, form > *, form legend, .done > *',
+    play: (_, swap) => {
+      swap();
+      return Promise.resolve();
+    },
+    after: (to) => {
+      lang = to;
+      show();
+      if (busy) $<HTMLElement>('form .stub span').textContent = word('busy');
+      for (const f of faults) fail(f, true);
+      if (slip.classList.contains('paid')) receipt();
+      void paint();
+    },
+  },
+  root.classList.contains('still'),
+);
 // Коллаж ждёт, пока появится сама форма: на медленной сети она важнее.
 if (document.readyState === 'complete') void paint();
 else addEventListener('load', () => void paint(), { once: true });

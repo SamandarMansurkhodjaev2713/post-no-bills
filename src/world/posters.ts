@@ -2,43 +2,105 @@ import { LAND, PORT, PORT_PRINT } from '../content/geometry.ts';
 import { arrayTexture, loadBitmap } from '../gl/gl.ts';
 import { BARE, LAST_YEAR, NOTES, SHEETS } from './journey.ts';
 
-/** Столько афиш держим в полный размер. Каждая в видеопамяти весит от 5 до 13 МБ. */
-const SLOTS = 4;
+/** Столько афиш держим в полный размер: четыре нужных и одна запасная, куда едет следующая. */
+const SLOTS = 5;
 type Size = [number, number];
 const SMALL: Record<'land' | 'port', Size> = { land: [512, 301], port: [256, 441] };
 const LEVELS = { big: 5, small: 4 } as const;
+/** Полоса заливки в строках и время на заливку в одном кадре, мс. */
+const BAND = 96;
+const BUDGET = 1.6;
+/** За столько секунд мутный оттиск проявляется в резкий. */
+const FADE = 0.25;
 
 /** Что может понадобиться крупно, пока на стене лист cur: он сам, соседи и слой, видный в дыры. */
 export function around(cur: number): number[] {
   const list = cur === NOTES ? [cur, BARE, LAST_YEAR, cur - 1] : [cur, cur + 1, cur - 1, cur + 2];
-  return list.filter((i) => i >= 0 && i <= BARE).slice(0, SLOTS);
+  return list.filter((i) => i >= 0 && i <= BARE).slice(0, SLOTS - 1);
+}
+
+interface Piece {
+  level: number;
+  y: number;
+  bmp: ImageBitmap;
+}
+interface Job {
+  i: number;
+  big: boolean;
+  /** Ячейка крупного листа; −1, пока место не освободилось. */
+  slot: number;
+  /** Лист на другом языке: на стену он выйдет отдельной командой. */
+  aside: boolean;
+  /** До первого кадра прятать нечего: заливаем сразу и без проявления. */
+  now: boolean;
+  version: number;
+  pieces: Piece[];
+  next: number;
+  done: (slot: number) => void;
+}
+
+/** Уменьшенные копии и нарезку на полосы браузер делает в своём потоке, а не в кадре. */
+async function cutUp(bmp: ImageBitmap, levels: number): Promise<Piece[]> {
+  const out: Piece[] = [];
+  const o: ImageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
+  let src = bmp;
+  for (let level = 0; level < levels; level++) {
+    const w = Math.max(1, bmp.width >> level),
+      h = Math.max(1, bmp.height >> level);
+    if (level)
+      src = await createImageBitmap(src, {
+        ...o,
+        resizeWidth: w,
+        resizeHeight: h,
+        resizeQuality: 'medium',
+      });
+    if (h <= BAND) out.push({ level, y: 0, bmp: src });
+    else {
+      const rows = Array.from({ length: Math.ceil(h / BAND) }, (_, k) => k * BAND);
+      const bands = await Promise.all(
+        rows.map((y) => createImageBitmap(src, 0, y, w, Math.min(BAND, h - y), o)),
+      );
+      bands.forEach((b, k) => out.push({ level, y: rows[k] ?? 0, bmp: b }));
+    }
+  }
+  return out;
 }
 
 /**
  * Все семнадцать афиш сразу заняли бы больше 200 МБ видеопамяти, и телефон закрыл бы вкладку.
- * Поэтому в полный размер лежат четыре, а клочья остальных рисуются с маленьких оттисков.
+ * Поэтому в полный размер лежат пять, а клочья остальных рисуются с маленьких оттисков.
+ * Заливка идёт узкими полосами по паре миллисекунд за кадр, поэтому рука её не чувствует.
  */
 export class Posters {
   big: WebGLTexture | null = null;
   small: WebGLTexture | null = null;
   /** Номер ячейки для каждого листа, −1 значит «есть только маленький». */
   readonly slot = new Float32Array(SHEETS.length).fill(-1);
+  /** Насколько резкий лист уже проявился поверх мутного. */
+  readonly sharp = new Float32Array(SHEETS.length);
   private held: number[] = [];
+  /** Ячейки, где ещё лежит афиша на прежнем языке. */
+  private readonly old = new Set<number>();
+  /** Ячейка с афишей на новом языке, которую сейчас клеят поверх. */
+  private next = -1;
+  /** Ячейка, которую освобождаем: её лист сначала плавно мутнеет. */
+  private leaving = -1;
   private wanted: readonly number[] = [];
+  private readonly queue: Job[] = [];
   private size: Size = [1, 1];
   private format: 'land' | 'port' = 'land';
   private version = 0;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
-    private readonly folder: string,
+    private folder: string,
     private readonly changed: () => void,
   ) {}
 
   /** need: сколько пикселей экрана занимает афиша по высоте. */
   setFormat(format: 'land' | 'port', need: number, scratch: WebGLFramebuffer): void {
     const { gl } = this;
-    this.version++;
+    this.drop();
     this.format = format;
     const src = format === 'land' ? LAND : PORT,
       k = format === 'port' ? PORT_PRINT : need < src.h * 0.8 ? 0.78 : 1;
@@ -47,7 +109,11 @@ export class Posters {
     gl.deleteTexture(this.small);
     this.held = Array.from({ length: SLOTS }, () => -1);
     this.slot.fill(-1);
+    this.sharp.fill(0);
+    this.old.clear();
+    this.next = this.leaving = -1;
     this.big = arrayTexture(gl, gl.RGBA8, ...this.size, SLOTS, LEVELS.big);
+    this.filter(this.big);
     this.small = arrayTexture(gl, gl.RGBA8, ...SMALL[format], SHEETS.length, LEVELS.small);
     // Пока оттиск не пришёл, лист просто цвета бумаги, а трафарета на заборе нет.
     gl.bindFramebuffer(gl.FRAMEBUFFER, scratch);
@@ -58,49 +124,168 @@ export class Posters {
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    this.finish(this.small);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.small);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    this.filter(this.small);
   }
 
   /** Маленькие оттиски всех листов. */
   async loadSmall(order: readonly number[]): Promise<void> {
-    const { version, small } = this,
+    const { version } = this,
       [w, h] = SMALL[this.format];
-    if (!small) return;
     await this.each(order, async (i) => {
-      const bmp = await this.fetch(`${this.format}-s`, i, w, h);
-      if (bmp && version === this.version) this.put(small, i, bmp);
-      bmp?.close();
+      if (version === this.version) await this.load(i, `${this.format}-s`, w, h, { big: false });
     });
-    if (version === this.version) this.finish(small);
   }
 
-  /** Крупные листы. Ячейку отдаёт тот, кто больше не нужен. */
-  async show(sheets: readonly number[]): Promise<void> {
-    const { version, big } = this;
-    if (!big) return;
+  /** Крупные листы. now: первый кадр ещё не показан, заливаем без очереди. */
+  async show(sheets: readonly number[], now = false): Promise<void> {
     this.wanted = sheets;
+    const { version } = this;
     await this.each(
-      sheets.filter((i) => !this.held.includes(i)),
+      sheets.filter((i) => !this.fresh(i)),
       async (i) => {
-        const bmp = await this.fetch(this.format, i, ...this.size);
-        const free = this.held.findIndex((s) => !this.wanted.includes(s));
-        const stale = version !== this.version || !this.wanted.includes(i) || this.held.includes(i);
-        if (bmp && !stale && free >= 0) {
-          const old = this.held[free] ?? -1;
-          if (old >= 0) this.slot[old] = -1;
-          this.held[free] = i;
-          this.put(big, free, bmp);
-          this.finish(big);
-          this.slot[i] = free;
-        }
-        bmp?.close();
+        if (version === this.version && this.wanted.includes(i) && !this.fresh(i))
+          await this.load(i, this.format, ...this.size, { big: true, now });
       },
     );
   }
 
-  private fetch(folder: string, i: number, w: number, h: number): Promise<ImageBitmap | null> {
-    const url = `${this.folder}${folder}/${SHEETS[i] ?? 'hero'}.webp`;
-    return loadBitmap(url, w, h).catch(() => null);
+  /** Готовит тот же лист на другом языке рядом со старым. Возвращает его ячейку. */
+  prepare(folder: string, i: number): Promise<number> {
+    return this.load(i, this.format, ...this.size, { big: true, aside: true, folder });
+  }
+
+  /** Полосы легли: новый язык становится основным, остальные листы заменит show. */
+  commit(folder: string, i: number): void {
+    this.drop();
+    this.folder = folder;
+    const was = this.slot[i] ?? -1;
+    this.held.forEach((s, k) => s >= 0 && this.old.add(k));
+    if (this.next < 0) return;
+    if (was >= 0) this.held[was] = -1;
+    this.held[this.next] = i;
+    this.old.delete(this.next);
+    this.slot[i] = this.next;
+    this.sharp[i] = 1;
+    this.next = -1;
+  }
+
+  /** Шаг кадра: проявление и порция заливки. true, пока есть чем заняться. */
+  step(dt: number): boolean {
+    let busy = false;
+    for (let i = 0; i < this.sharp.length; i++) {
+      const k = this.slot[i] ?? -1,
+        goal = k >= 0 && k !== this.leaving ? 1 : 0,
+        v = this.sharp[i] ?? 0;
+      if (v === goal) continue;
+      this.sharp[i] = goal > v ? Math.min(1, v + dt / FADE) : Math.max(0, v - dt / FADE);
+      busy = true;
+    }
+    const t0 = performance.now();
+    while (this.queue[0] && performance.now() - t0 < BUDGET)
+      if (!this.advance(this.queue[0])) break;
+    return busy || this.queue.length > 0;
+  }
+
+  /** Заливает одну полосу. false, если ячейка ещё не освободилась. */
+  private advance(job: Job): boolean {
+    const end = (slot: number): true => {
+      for (const p of job.pieces) p.bmp.close();
+      this.queue.splice(this.queue.indexOf(job), 1);
+      job.done(slot);
+      return true;
+    };
+    const tex = job.big ? this.big : this.small;
+    if (!tex || job.version !== this.version) return end(-1);
+    if (job.big && job.slot < 0) {
+      if (!job.aside && (!this.wanted.includes(job.i) || this.fresh(job.i))) return end(-1);
+      const k = this.room(),
+        was = this.held[k] ?? -1;
+      if (k < 0) return end(-1);
+      if (was >= 0 && this.slot[was] === k) {
+        // Лист ещё может быть виден в дыре или на тротуаре: сначала он мутнеет, потом отдаёт место.
+        if ((this.sharp[was] ?? 0) > 0 && !job.now) {
+          this.leaving = k;
+          return false;
+        }
+        this.slot[was] = -1;
+        this.sharp[was] = 0;
+      }
+      this.held[k] = -1;
+      this.old.delete(k);
+      this.leaving = -1;
+      job.slot = k;
+    }
+    const p = job.pieces[job.next++],
+      layer = job.big ? job.slot : job.i;
+    if (p) this.put(tex, layer, p);
+    if (job.next < job.pieces.length) return true;
+    if (!job.big) return end(job.i);
+    if (job.aside) this.next = job.slot;
+    else {
+      const was = this.slot[job.i] ?? -1;
+      if (was >= 0) this.held[was] = -1;
+      this.held[job.slot] = job.i;
+      this.slot[job.i] = job.slot;
+      if (job.now) this.sharp[job.i] = 1;
+    }
+    return end(job.slot);
+  }
+
+  private fresh(i: number): boolean {
+    return this.held.some((s, k) => s === i && !this.old.has(k));
+  }
+  /** Куда положить лист: в пустую ячейку, на место ненужного, на место прежнего языка. */
+  private room(): number {
+    const free = (ok: (s: number, k: number) => boolean): number =>
+      this.held.findIndex((s, k) => k !== this.next && ok(s, k));
+    const empty = free((s) => s < 0);
+    if (empty >= 0) return empty;
+    const idle = free((s) => !this.wanted.includes(s));
+    return idle >= 0 ? idle : free((_, k) => this.old.has(k));
+  }
+  /** Всё, что ещё едет, больше не нужно: сменился формат или язык. */
+  private drop(): void {
+    this.version++;
+    for (const job of this.queue.splice(0)) {
+      for (const p of job.pieces) p.bmp.close();
+      job.done(-1);
+    }
+  }
+
+  private async load(
+    i: number,
+    size: string,
+    w: number,
+    h: number,
+    o: { big: boolean; aside?: boolean; now?: boolean; folder?: string },
+  ): Promise<number> {
+    const { version } = this,
+      url = `${o.folder ?? this.folder}${size}/${SHEETS[i] ?? 'hero'}.webp`;
+    const pieces = await loadBitmap(url, w, h)
+      .then((b) => cutUp(b, o.big ? LEVELS.big : LEVELS.small))
+      .catch(() => null);
+    if (!pieces || version !== this.version) return -1;
+    return new Promise((done) => {
+      const job: Job = {
+        i,
+        big: o.big,
+        slot: -1,
+        aside: o.aside ?? false,
+        now: o.now ?? false,
+        version,
+        pieces,
+        next: 0,
+        done,
+      };
+      if (job.now) {
+        this.queue.unshift(job);
+        while (this.queue.includes(job)) this.advance(job);
+      } else if (job.aside) this.queue.splice(this.queue[0]?.next ? 1 : 0, 0, job);
+      else this.queue.push(job);
+      this.changed();
+    });
   }
 
   /** По два за раз: больше сеть телефона не ускорит, а память на распаковку займёт. */
@@ -112,14 +297,14 @@ export class Posters {
     await Promise.all([run(), run()]);
   }
 
-  private put(tex: WebGLTexture, layer: number, bmp: ImageBitmap): void {
+  private put(tex: WebGLTexture, layer: number, { level, y, bmp }: Piece): void {
     const { gl } = this;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
     gl.texSubImage3D(
       gl.TEXTURE_2D_ARRAY,
+      level,
       0,
-      0,
-      0,
+      y,
       layer,
       bmp.width,
       bmp.height,
@@ -128,16 +313,13 @@ export class Posters {
       gl.UNSIGNED_BYTE,
       bmp,
     );
-    this.changed();
   }
 
-  private finish(tex: WebGLTexture): void {
+  private filter(tex: WebGLTexture): void {
     const { gl } = this;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
-    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     const an = gl.getExtension('EXT_texture_filter_anisotropic');
     if (an) gl.texParameteri(gl.TEXTURE_2D_ARRAY, an.TEXTURE_MAX_ANISOTROPY_EXT, 4);
-    this.changed();
   }
 }

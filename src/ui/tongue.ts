@@ -1,0 +1,197 @@
+import type { Lang } from '../content/types.ts';
+import { saveLang } from '../store.ts';
+
+interface Host {
+  /** Что видно и переклеивается по кусочкам. */
+  scraps: string;
+  /** Готовит сцену и зовёт swap, когда ей пора менять текст страницы. */
+  play: (to: Lang, swap: () => void) => Promise<void>;
+  /** Текст уже новый: всё, что писал скрипт, надо написать заново. */
+  after: (to: Lang) => void;
+}
+
+const root = document.documentElement;
+const COPIED = ['lang', 'hreflang', 'href', 'aria-label', 'alt', 'src', 'srcset', 'content'];
+
+/** Обе страницы собраны одним шаблоном, поэтому узлы совпадают один к одному: меняем слова, а не узлы. */
+function graft(a: Node, b: Node): void {
+  if (a instanceof Text && b instanceof Text) {
+    if (a.data !== b.data) a.data = b.data;
+    return;
+  }
+  if (!(a instanceof Element && b instanceof Element)) return;
+  // Оттиски под сценой уже закрыты стеной: качать их второй раз незачем.
+  if (a.matches('.stage, script')) return;
+  for (const { name, value } of b.attributes)
+    if ((COPIED.includes(name) || name.startsWith('data-')) && a.getAttribute(name) !== value)
+      a.setAttribute(name, value);
+  if (a.childNodes.length === b.childNodes.length)
+    a.childNodes.forEach((n, i) => {
+      const m = b.childNodes[i];
+      if (m) graft(n, m);
+    });
+  else a.replaceChildren(...[...b.childNodes].map((n) => document.importNode(n, true)));
+}
+
+/** Поверх старых слов раскатывается полоска бумаги с новыми. */
+function overlay(els: readonly HTMLElement[], swap: () => void): void {
+  const seen = els
+    .map((e) => ({ e, r: e.getBoundingClientRect() }))
+    .filter(
+      ({ e, r }) =>
+        r.width > 0 &&
+        r.bottom > 0 &&
+        r.top < innerHeight &&
+        r.right > 0 &&
+        r.left < innerWidth &&
+        e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+    )
+    .slice(0, 24);
+  const old = seen.map(({ e, r }) => {
+    const g = e.cloneNode(true) as HTMLElement;
+    g.removeAttribute('id');
+    g.setAttribute('aria-hidden', 'true');
+    g.inert = true;
+    Object.assign(g.style, {
+      position: 'fixed',
+      inset: 'auto',
+      left: `${r.left}px`,
+      top: `${r.top}px`,
+      width: `${r.width}px`,
+      height: `${r.height}px`,
+      margin: '0',
+      transform: 'none',
+      zIndex: '1',
+      pointerEvents: 'none',
+    });
+    return g;
+  });
+  const was = seen.map(({ e }) => e.textContent);
+  swap();
+  const timing = (i: number): KeyframeAnimationOptions => ({
+    duration: 380,
+    delay: Math.min(i * 38, 380),
+    easing: 'cubic-bezier(0.5, 0, 0.3, 1)',
+    fill: 'both',
+  });
+  // Старое кладём рядом с новым, чтобы на него действовали те же правила вёрстки.
+  const pairs = seen.flatMap(({ e, r }, i) => {
+    const g = old[i];
+    if (!g || e.textContent === was[i]) return [];
+    e.after(g);
+    return [{ e, g, r }];
+  });
+  // Внутри повёрнутой бумаги fixed считается от неё, а не от экрана. Меряем промах один раз и правим.
+  const miss = pairs.map(({ g, r }) => {
+    const b = g.getBoundingClientRect();
+    return [r.left - b.left, r.top - b.top] as const;
+  });
+  pairs.forEach(({ e, g, r }, i) => {
+    const [dx, dy] = miss[i] ?? [0, 0];
+    g.style.left = `${r.left + dx}px`;
+    g.style.top = `${r.top + dy}px`;
+    const roll = document.createElement('i');
+    roll.className = 'roll';
+    roll.setAttribute('aria-hidden', 'true');
+    Object.assign(roll.style, {
+      left: `${r.left - 7}px`,
+      top: `${r.top - 2}px`,
+      height: `${r.height + 4}px`,
+    });
+    document.body.append(roll);
+    g.animate([{ clipPath: 'inset(0 0 0 0)' }, { clipPath: 'inset(0 0 0 100%)' }], timing(i));
+    e.animate([{ clipPath: 'inset(-9px 100% -9px -9px)' }, { clipPath: 'inset(-9px)' }], {
+      ...timing(i),
+      fill: 'backwards',
+    });
+    void roll
+      .animate(
+        [
+          { transform: 'none', opacity: 1 },
+          { transform: `translateX(${r.width}px)`, opacity: 1 },
+        ],
+        timing(i),
+      )
+      .finished.finally(() => {
+        g.remove();
+        roll.remove();
+      });
+  });
+}
+
+/** Смена языка без перезагрузки. Без скрипта или без сети ссылка остаётся обычной ссылкой. */
+export class Tongue {
+  private readonly pages = new Map<string, Promise<Document>>();
+  private readonly link = document.querySelector<HTMLAnchorElement>('[data-lang]');
+  private busy = false;
+
+  constructor(
+    private readonly host: Host,
+    private readonly still: boolean,
+  ) {
+    const { link } = this;
+    if (!link) return;
+    for (const n of ['pointerenter', 'focus', 'pointerdown'] as const)
+      link.addEventListener(n, () => void this.page(link.href).catch(() => undefined));
+    link.addEventListener('click', (e) => {
+      const to = link.dataset.lang as Lang;
+      saveLang(to);
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (this.busy) return;
+      const u = new URL(link.href),
+        q = new URLSearchParams(location.search);
+      q.delete('lang');
+      const s = q.toString();
+      void this.go(link.href, to, `${u.pathname}${s ? `?${s}` : ''}${location.hash}`);
+    });
+    // «Назад» и «вперёд» между языками. Якоря тоже шлют это событие, их узнаём по прежнему языку.
+    addEventListener('popstate', () => {
+      const to: Lang = /\/ru\/(tickets\/)?$/.test(location.pathname) ? 'ru' : 'en';
+      if (to !== root.lang) void this.go(location.pathname, to, null);
+    });
+  }
+
+  private page(url: string): Promise<Document> {
+    const key = new URL(url, location.href).pathname;
+    const held = this.pages.get(key);
+    if (held) return held;
+    const p = fetch(key).then(async (r) => {
+      if (!r.ok) throw new Error(String(r.status));
+      return new DOMParser().parseFromString(await r.text(), 'text/html');
+    });
+    this.pages.set(key, p);
+    p.catch(() => this.pages.delete(key));
+    return p;
+  }
+
+  private async go(url: string, to: Lang, push: string | null): Promise<void> {
+    this.busy = true;
+    try {
+      const page = await this.page(url);
+      const swap = (): void => {
+        if (push) history.pushState(null, '', push);
+        root.lang = to;
+        document.title = page.title;
+        for (const s of ['meta[name=description]', 'meta[property]', 'link[rel=alternate]']) {
+          const next = page.querySelectorAll(s);
+          document.querySelectorAll(s).forEach((e, i) => {
+            const n = next[i];
+            if (n) graft(e, n);
+          });
+        }
+        graft(document.body, page.body);
+        this.host.after(to);
+      };
+      const els = [...document.querySelectorAll<HTMLElement>(this.host.scraps)];
+      await this.host.play(to, () => {
+        if (this.still) swap();
+        else overlay(els, swap);
+      });
+    } catch {
+      location.href = url;
+    } finally {
+      this.busy = false;
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { STUBS, STUB_TOP, TICKET_RATIO, TICKET_SPOT } from '../content/geometry.ts';
 import {
   arrayTexture,
+  compiled,
   Grid,
   loadBitmap,
   noiseTexture,
@@ -15,6 +16,7 @@ import {
   PAPER_FRAG,
   PAPER_VERT,
   QUAD_VERT,
+  SCALE_FRAG,
   SPRITE_FRAG,
   SPRITE_VERT,
   WALL_FRAG,
@@ -55,6 +57,8 @@ export interface WorldEvents {
   onDetach: (scrap: ScrapData) => void;
   onLand: () => void;
   onChange: () => void;
+  /** Сцене есть что дорисовать, даже если посетитель ничего не трогал. */
+  onWake: () => void;
 }
 
 interface WorldOptions {
@@ -73,10 +77,15 @@ interface Hover {
 
 const IDENT = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const MAX_SCRAPS = 26;
+/** Доля интро, пока щётка идёт снизу вверх с клеем. Остальное время она гонит лист вниз. */
+const GLUE = 0.27;
+const SWAP_TIME = 0.82;
+/** Ветер поддувает нижний край и отпускает: короткое интро при возврате. */
+const GUST = 0.24;
 
 export class World {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'wall' | 'left' | 'paper' | 'sprite', Program>;
+  private readonly programs: Record<'wall' | 'left' | 'paper' | 'sprite' | 'scale', Program>;
   private readonly quad: Grid;
   private readonly fine: Grid;
   private readonly coarse: Grid;
@@ -98,7 +107,11 @@ export class World {
   private layout: Layout | null = null;
   private format = '';
   private dpr = 1;
-  private slow = 0;
+  /** Плотность в движении, доля полной. Холст при этом размера не меняет: меняется только область, куда рисуем. */
+  private sharp = 1;
+  private density = 1;
+  private quiet = 0;
+  private soft: SoftFrame | null = null;
 
   private goal = 0;
   private stage = 0;
@@ -113,6 +126,8 @@ export class World {
   private readonly stubLift = new Array<number>(STUBS).fill(0);
   private readonly stubScraps: { id: number; s: Scrap; left: number }[] = [];
   private order = 0;
+  private readonly rowSheet = new Float32Array(MAX_SHEETS * 2);
+  private readonly rowJit = new Float32Array(MAX_SHEETS * 4);
   private stubs = 0;
   stubHover = -1;
   private ticketOn = 0;
@@ -122,7 +137,9 @@ export class World {
   private lightTimer = 0;
   private time = 0;
   private dirty = true;
-  private paste: { t: number; wet: number } | null = null;
+  private paste: number | null = null;
+  private gust: number | null = null;
+  private swap: { sheet: number; slot: number; t: number; folder: string } | null = null;
   private wet = 0;
   private walker = { x: -9, v: 0, wait: 5 };
   private car = { t: 1, wait: 4, dir: 1 };
@@ -149,6 +166,7 @@ export class World {
       left: new Program(gl, QUAD_VERT, LEFT_FRAG),
       paper: new Program(gl, PAPER_VERT, PAPER_FRAG),
       sprite: new Program(gl, SPRITE_VERT, SPRITE_FRAG),
+      scale: new Program(gl, QUAD_VERT, SCALE_FRAG),
     };
     this.quad = new Grid(gl, 1, 1);
     this.fine = new Grid(gl, 128, 96);
@@ -163,22 +181,15 @@ export class World {
     this.shadowTex = gl.createTexture();
     this.shadowFbo = gl.createFramebuffer();
     this.scratch = gl.createFramebuffer();
-    this.posters = new Posters(gl, `${o.base}posters/${o.lang}/`, () => (this.dirty = true));
+    this.posters = new Posters(gl, this.folder(o.lang), () => {
+      this.dirty = true;
+      o.events.onWake();
+    });
     this.light = lightAt('now', new Date(), false);
   }
 
-  /** Компиляция шейдеров идёт в драйвере параллельно: ждём, не блокируя страницу. */
   async start(): Promise<void> {
-    const ext = this.gl.getExtension('KHR_parallel_shader_compile');
-    const all = Object.values(this.programs);
-    if (ext)
-      while (
-        !all.every(
-          (p) => this.gl.getProgramParameter(p.handle, ext.COMPLETION_STATUS_KHR) as boolean,
-        )
-      )
-        await new Promise((r) => setTimeout(r, 12));
-    for (const p of all) p.finish();
+    await compiled(this.gl, Object.values(this.programs));
     const { base } = this.o;
     const [relief, ply, pave] = await Promise.all(
       // Тротуар на телефоне это узкая полоска, ему хватает половины.
@@ -201,12 +212,14 @@ export class World {
   }
 
   setLayout(l: Layout, dpr: number): void {
-    const { gl, canvas } = this;
+    const { gl } = this;
     const cap = l.vw * l.vh > 1_600_000 ? 1.6 : 2;
-    this.dpr = Math.min(dpr, cap) * (this.slow > 1 ? 0.62 : this.slow > 0 ? 0.8 : 1);
-    canvas.width = Math.round(l.vw * this.dpr);
-    canvas.height = Math.round(l.vh * this.dpr);
+    this.dpr = Math.min(dpr, cap);
     this.layout = l;
+    this.canvas.width = Math.round(l.vw * this.dpr);
+    this.canvas.height = Math.round(l.vh * this.dpr);
+    this.soft?.dispose();
+    this.soft = null;
     this.shadowSize = [Math.max(2, Math.round(l.vw / 2.2)), Math.max(2, Math.round(l.vh / 2.2))];
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
     gl.texImage2D(
@@ -288,7 +301,7 @@ export class World {
 
   /** Крупные листы, без которых первый кадр показать нельзя. */
   loadFirst(sheets: readonly number[]): Promise<void> {
-    return this.posters.show(sheets);
+    return this.posters.show(sheets, true);
   }
   /** Маленькие оттиски всей стены, начиная с того места, где стоит посетитель. */
   loadRest(): Promise<void> {
@@ -296,9 +309,36 @@ export class World {
     return this.posters.loadSmall(SHEETS.map((_, i) => (this.sheet + i) % n));
   }
 
+  private folder(lang: string): string {
+    return `${this.o.base}posters/${lang}/`;
+  }
+  /** Полосы с новым языком ложатся поверх листа, который сейчас перед глазами. */
+  async setLang(lang: string, ready: () => void): Promise<void> {
+    this.settle();
+    const sheet = this.sheet,
+      folder = this.folder(lang),
+      slot = await this.posters.prepare(folder, sheet);
+    ready();
+    if (slot < 0 || this.o.still || this.tearT() > 0) {
+      this.swap = { sheet, slot, t: 1, folder };
+      this.settle();
+    } else this.swap = { sheet, slot, t: 0, folder };
+    this.dirty = true;
+  }
+  private settle(): void {
+    if (!this.swap) return;
+    this.posters.commit(this.swap.folder, this.swap.sheet);
+    this.swap = null;
+    this.wet = 1;
+    void this.posters.show(around(this.near)).then(() => this.loadRest());
+  }
+
   setLight(mode: LightMode): void {
     this.lightMode = mode;
     this.relight();
+  }
+  get lamp(): Light {
+    return this.light;
   }
   private relight(): void {
     this.light = lightAt(this.lightMode, this.clock(), this.layout?.portrait ?? false);
@@ -340,7 +380,12 @@ export class World {
   }
   /** Лист висит спокойно, его можно трогать. */
   get calm(): boolean {
-    return this.tearT() < 0.004 && this.paste === null && Math.abs(this.goal - this.stage) < 0.4;
+    return (
+      this.tearT() < 0.004 &&
+      this.paste === null &&
+      this.gust === null &&
+      Math.abs(this.goal - this.stage) < 0.4
+    );
   }
 
   /** Обрывки, которые роняет сама прокрутка. На обратном пути они возвращаются на стену. */
@@ -426,7 +471,8 @@ export class World {
         }
     const d = -holes.at(t.sheet, q[0], q[1]);
     if (d < Math.min(best, 0.095)) {
-      const e = 0.02;
+      // Шаг шире зерна карты: иначе у рваной дыры направление дрожит от пикселя к пикселю.
+      const e = 0.036;
       const gx = holes.at(t.sheet, q[0] + e, q[1]) - holes.at(t.sheet, q[0] - e, q[1]);
       const gy = holes.at(t.sheet, q[0], q[1] + e) - holes.at(t.sheet, q[0], q[1] - e);
       const g = Math.hypot(gx, gy);
@@ -661,7 +707,7 @@ export class World {
 
   // ---------- Кадр ----------
 
-  /** Интро: t от 0 до 1, афиша ложится сверху вниз вслед за щёткой. */
+  /** Интро: t от 0 до 1. Щётка мажет забор снизу вверх, потом сверху вниз гонит за собой лист. */
   setPaste(t: number | null): void {
     if (t === null) {
       this.paste = null;
@@ -669,7 +715,26 @@ export class World {
       // Щётка больше не понадобится.
       this.gl.deleteTexture(this.brush);
       this.brush = null;
-    } else this.paste = { t, wet: 1 };
+    } else this.paste = t;
+    this.dirty = true;
+  }
+  /** Возврат на страницу: порыв ветра заворачивает нижний край афиши и шлёпает его обратно. */
+  setGust(t: number | null): void {
+    this.gust = t;
+    this.dirty = true;
+  }
+
+  /** Драйвер собирает шейдеры для каждого способа смешивания отдельно. Делаем это до первого движения, в одном пикселе. */
+  warm(): void {
+    const { gl } = this,
+      was = this.paste;
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, 1, 1);
+    this.paste = 0.6;
+    this.draw();
+    this.paste = was;
+    this.draw();
+    gl.disable(gl.SCISSOR_TEST);
     this.dirty = true;
   }
 
@@ -683,6 +748,8 @@ export class World {
       this.lightTimer = 0;
       this.relight();
     }
+    const filling = this.posters.step(dt),
+      cutting = this.holes?.step() ?? false;
     const from = this.stage;
     if (still) {
       const to = Math.round(this.goal - 0.2);
@@ -721,7 +788,8 @@ export class World {
       (v, i) =>
         (this.stubLift[i] = chase(v, i === this.stubHover ? 0.24 : 0.02 + (i % 3) * 0.012, 12, dt)),
     );
-    this.wet = Math.max(0, this.wet - dt / 5);
+    this.wet = Math.max(0, this.wet - dt / 3.4);
+    if (this.swap && (this.swap.t += dt / SWAP_TIME) >= 1) this.settle();
     this.ticketOn = chase(this.ticketOn, this.hasTicket && this.stage > BARE - 0.12 ? 1 : 0, 7, dt);
     this.street(dt);
     const p = this.pointer;
@@ -732,13 +800,18 @@ export class World {
           0.3 + (p ? clamp(p[1], -1, 1) : 0) * 0.08,
         ];
     this.eye = [chase(this.eye[0], aim[0], 3.2, dt), chase(this.eye[1], aim[1], 3.2, dt)];
-    const active =
+    const loud =
       moving ||
       flying ||
       this.rip !== null ||
       this.paste !== null ||
-      this.hover !== null ||
-      this.wet > 0;
+      this.gust !== null ||
+      this.swap !== null;
+    const active = loud || filling || cutting || this.hover !== null || this.wet > 0;
+    this.quiet = loud ? 0 : this.quiet + dt;
+    // Наведение плотность не трогает. Полная возвращается после долгого покоя и ползёт, а не щёлкает.
+    if (loud) this.density = Math.max(this.sharp, this.density - dt * 1.4);
+    else if (this.quiet > 2.5) this.density = Math.min(1, this.density + dt * 0.5);
     if (still && !active && !this.dirty) return false;
     this.dirty = false;
     this.draw();
@@ -746,28 +819,45 @@ export class World {
   }
 
   private stepHover(dt: number): void {
-    const q = this.pointer;
+    const q = this.pointer,
+      h = this.hover;
     let want: Hover | null = null;
     if (q && this.calm && !this.rip && !this.o.still) {
       const t = this.target(q);
       const e =
         t && t.above.length === 0 && t.sheet === this.sheet ? this.edgeNear(q, t, 0.34) : null;
       if (t && e) {
-        const near = 1 - Math.hypot(q[0] - e.p[0], q[1] - e.p[1]) / 0.34;
-        want = { p: e.p, T: e.T, sheet: t.sheet, lift: 0.05 + 0.12 * near };
+        const d = Math.hypot(q[0] - e.p[0], q[1] - e.p[1]);
+        want = { p: e.p, T: e.T, sheet: t.sheet, lift: 0.05 + 0.12 * (1 - d / 0.34) };
+        if (h && h.sheet === t.sheet) {
+          // Другой край берём, только если он заметно ближе: в углу рука иначе металась бы между двумя.
+          const mine = (q[0] - h.p[0]) * h.T[0] + (q[1] - h.p[1]) * h.T[1],
+            same = h.T[0] * e.T[0] + h.T[1] * e.T[1];
+          if (same < 0.7 && mine > 0 && mine < 0.34 && d > mine * 0.75)
+            want = {
+              p: [q[0] - h.T[0] * mine, q[1] - h.T[1] * mine],
+              T: h.T,
+              sheet: h.sheet,
+              lift: 0.05 + 0.12 * (1 - mine / 0.34),
+            };
+          // Пока край переходит на другую сторону, бумага прижата.
+          want.lift *= Math.max(0.3, Math.min(1, same + 0.3));
+        }
       }
     }
-    const h = this.hover;
-    if (h && want && h.sheet === want.sheet && h.T[0] * want.T[0] + h.T[1] * want.T[1] > 0.7) {
-      const k = 1 - Math.exp(-14 * dt);
+    if (h && want && h.sheet === want.sheet) {
+      const k = 1 - Math.exp(-13 * dt),
+        a = Math.atan2(h.T[1], h.T[0]),
+        d = Math.atan2(want.T[1], want.T[0]) - a,
+        turn = Math.atan2(Math.sin(d), Math.cos(d)) * (1 - Math.exp(-11 * dt));
       this.hover = {
         p: [lerp(h.p[0], want.p[0], k), lerp(h.p[1], want.p[1], k)],
-        T: want.T,
+        T: [Math.cos(a + turn), Math.sin(a + turn)],
         sheet: h.sheet,
-        lift: chase(h.lift, want.lift, 10, dt),
+        lift: chase(h.lift, want.lift, 9, dt),
       };
     } else if (h) {
-      h.lift = chase(h.lift, 0, 16, dt);
+      h.lift = chase(h.lift, 0, 12, dt);
       if (h.lift < 0.002) this.hover = want ? { ...want, lift: 0.002 } : null;
     } else if (want) this.hover = { ...want, lift: 0.002 };
   }
@@ -802,12 +892,9 @@ export class World {
     }
   }
 
-  /** Замер цены кадра: два порога, обратно не поднимаем, чтобы картинка не дышала. */
-  degrade(): boolean {
-    if (this.slow >= 2) return false;
-    this.slow++;
-    if (this.layout) this.setLayout(this.layout, devicePixelRatio);
-    return true;
+  /** Кадры не успевают: в движении рисуем чуть мягче. Шаг мелкий, его не видно. */
+  soften(): void {
+    this.sharp = Math.max(0.6, this.sharp * 0.88);
   }
 
   private common(): Record<string, Uniform> {
@@ -834,6 +921,7 @@ export class World {
       uPosters: 2,
       uSmall: 10,
       uSlot: this.posters.slot,
+      uSharp: this.posters.sharp,
       uHand: 3,
       uLeft: 4,
     };
@@ -849,27 +937,36 @@ export class World {
     if (!l || !holes) return;
     const cur = this.sheet,
       t = this.o.still ? 0 : this.tearT();
-    const intro = this.paste;
-    const pasting = intro !== null || (cur === LAST_YEAR && t > 0);
+    const intro = this.paste,
+      gust = cur === 0 && t === 0 && intro === null ? this.gust : null;
+    // Ход листа: в интро он ждёт, пока щётка промажет забор.
+    const lay =
+      intro !== null
+        ? // Лист начинает не из-за края экрана, а сразу над афишей: пустой паузы быть не должно.
+          lerp(0.2, 1, ease(clamp((intro - GLUE) / (1 - GLUE))))
+        : gust !== null
+          ? 1 - GUST * Math.sin(clamp(gust) * Math.PI) ** 1.5
+          : null;
+    const pasting = lay !== null || (cur === LAST_YEAR && t > 0);
     const pieces =
-      intro || cur === LAST_YEAR ? patternFor(LAST_YEAR, l.view) : patternFor(cur, l.view);
+      lay !== null || cur === LAST_YEAR ? patternFor(LAST_YEAR, l.view) : patternFor(cur, l.view);
     const box = [-l.view, l.bottom, l.view, l.top] as const;
-    const folds = pieces.map((p) => foldAt(p, intro ? intro.t : t, box, pasting));
-    const tearing = t > 0 || intro !== null;
+    const folds = pieces.map((p) => foldAt(p, lay ?? t, box, pasting));
+    const tearing = t > 0 || lay !== null;
 
     // Стопка сверху вниз: лист и состояние (0 цел, 1 снят, 2 рвётся, 3 клеится).
     const rows: [number, number][] = [];
     const add = (s: number, state: number): void => {
       rows.push([s, state]);
     };
-    if (intro) add(0, 3);
+    if (lay !== null) add(0, 3);
     if (cur >= TICKETS || (cur === LAST_YEAR && t > 0))
       for (let i = TICKETS; i <= NOTES; i++)
         add(i, cur === LAST_YEAR ? 3 : i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
-    for (let i = intro ? 1 : 0; i <= LAST_YEAR; i++) {
+    for (let i = lay !== null ? 1 : 0; i <= LAST_YEAR; i++) {
       const last = i === LAST_YEAR;
       // Новую афишу клеят на ободранную стену: старой даты в первом кадре быть не должно.
-      if (intro) add(i, 1);
+      if (intro !== null) add(i, 1);
       else if (last && cur >= LAST_YEAR) add(i, cur === BARE ? 1 : cur === NOTES && t > 0 ? 2 : 0);
       else add(i, i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
     }
@@ -901,13 +998,14 @@ export class World {
     paper.setAll(pieceU);
     const sheets = (pass: number): void => {
       if (!tearing) return;
-      const list = intro
-        ? [0]
-        : cur === LAST_YEAR
-          ? [TICKETS]
-          : cur === NOTES
-            ? [NOTES, LAST_YEAR]
-            : [cur];
+      const list =
+        lay !== null
+          ? [0]
+          : cur === LAST_YEAR
+            ? [TICKETS]
+            : cur === NOTES
+              ? [NOTES, LAST_YEAR]
+              : [cur];
       list.forEach((s, layer) =>
         pieces.forEach((p, i) => this.paperSheet(pass, s, p, i, folds[i] ?? 0, layer, pasting)),
       );
@@ -935,14 +1033,19 @@ export class World {
     gl.blendEquation(gl.MAX);
     sheets(1);
     loose(1);
-    const brushAt = intro && this.brush ? this.brushPose(intro.t, folds[0] ?? 0) : null;
+    const brushAt = intro !== null && this.brush ? this.brushPose(intro, folds[0] ?? 0) : null;
     if (brushAt) this.sprite(common, brushAt, true);
     gl.blendEquation(gl.FUNC_ADD);
     gl.disable(gl.BLEND);
 
     // 2. Стена и тротуар.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    const { width: cw, height: ch } = this.canvas,
+      scale = this.density,
+      soft = scale < 1 ? (this.soft ??= new SoftFrame(gl, cw, ch)) : null,
+      fw = Math.round(cw * scale),
+      fh = Math.round(ch * scale);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, soft?.target ?? null);
+    gl.viewport(0, 0, fw, fh);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     const wall = this.programs.wall;
     wall.use();
@@ -952,8 +1055,7 @@ export class World {
     this.bind(6, gl.TEXTURE_2D, this.pave);
     this.bind(7, gl.TEXTURE_2D, this.shadowTex);
     this.bind(8, gl.TEXTURE_2D, this.ticket);
-    const sheet = new Float32Array(MAX_SHEETS * 2),
-      jit = new Float32Array(MAX_SHEETS * 4);
+    const { rowSheet: sheet, rowJit: jit } = this;
     rows.forEach((r, i) => {
       sheet.set(r, i * 2);
       jit.set(jitterOf(r[0]), i * 4);
@@ -963,11 +1065,20 @@ export class World {
     const h = this.hover,
       x = this.cross;
     wall.setAll({
-      uDpr: this.dpr,
+      uDpr: this.dpr * scale,
       uCount: rows.length,
       uSheet: sheet,
       uJit: jit,
-      uLeftMix: 1,
+      uAir:
+        tearing ||
+        this.hover ||
+        this.rip ||
+        this.hanging.length ||
+        this.stubScraps.length ||
+        cur === TICKETS ||
+        this.scraps.some((q) => !q.rest)
+          ? 1
+          : 0,
       uPly: 5,
       uPave: 6,
       uShadow: 7,
@@ -979,7 +1090,14 @@ export class World {
         ? [h.p[0], h.p[1], 0.36, h.lift, h.T[0], h.T[1], 0, h.sheet]
         : [0, 0, 0, 0, 0, 0, 0, -9],
       uCross: this.o.still && x.t < 1 && x.from < x.to ? [x.to, x.from, 1 - x.t, 0] : [0, 0, 0, 0],
-      uWet: [intro ? (folds[0] ?? 0) : -2, intro ? 1 : this.wet * 0.9, 0, 0],
+      // Лист, сила блеска, докуда дошёл клей, сколько складок ещё не разглажено.
+      uWet:
+        intro !== null
+          ? [folds[0] ?? 0, 1, lerp(-1.3, 1.5, clamp(intro / GLUE)), 1]
+          : [-1.05 - (1 - this.wet) * 3, this.wet, -9, this.wet],
+      uSwap: this.swap
+        ? [this.swap.sheet, this.swap.slot, this.swap.t, l.portrait ? 7 : 5]
+        : [-9, 0, 0, 1],
     });
     this.quad.draw();
 
@@ -999,17 +1117,27 @@ export class World {
     }
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
+    if (!soft) return;
+    soft.resolve(fw, fh);
+    gl.viewport(0, 0, cw, ch);
+    this.bind(11, gl.TEXTURE_2D, soft.texture);
+    const p = this.programs.scale;
+    p.use();
+    p.setAll({ uFrame: 11, uPart: [fw / cw, fh / ch, 1 / cw, 1 / ch] });
+    this.quad.draw();
   }
 
   private brushPose(t: number, fold: number): [number, number, number, number] {
     const l = this.layout,
       hw = l?.hw ?? 1,
-      k = t * 5.5,
+      up = clamp(t / GLUE),
+      k = t * 6.5,
       s = Math.abs((k % 2) - 1) * 2 - 1;
     const e = Math.sign(s) * (1 - (1 - Math.abs(s)) ** 1.6);
     return [
       e * hw * 0.8,
-      Math.min(fold + 0.2, 1.3),
+      // Вверх щётка едет с клеем, у верхней кромки ловит лист и ведёт его вниз.
+      t < GLUE ? lerp(-1.35, 1.3, up) : Math.min(fold + 0.2, 1.3),
       -0.5 * Math.cos(k * Math.PI) * 0.5,
       smooth(1, 0.94, t),
     ];
@@ -1194,3 +1322,59 @@ const round = (p: StrokePoint): StrokePoint => [
   Math.round(p[1] * 1e3) / 1e3,
   Math.round(p[2] * 1e3) / 1e3,
 ];
+
+const ease = (t: number): number => t * t * (3 - 2 * t) * 0.5 + t * 0.5;
+
+/** Кадр меньшей плотности. Память выделяется один раз, меняется только занятая часть. */
+class SoftFrame {
+  readonly target: WebGLFramebuffer;
+  readonly texture: WebGLTexture;
+  private readonly flat: WebGLFramebuffer;
+  private readonly buffers: WebGLRenderbuffer[];
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    w: number,
+    h: number,
+  ) {
+    this.target = gl.createFramebuffer();
+    this.flat = gl.createFramebuffer();
+    this.texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+      gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.flat);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
+    this.buffers = (
+      [
+        [gl.RGBA8, gl.COLOR_ATTACHMENT0],
+        [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT],
+      ] as const
+    ).map(([format, at]) => {
+      const b = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, b);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, format, w, h);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, b);
+      return b;
+    });
+  }
+
+  resolve(w: number, h: number): void {
+    const { gl } = this;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.target);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.flat);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  dispose(): void {
+    const { gl } = this;
+    gl.deleteFramebuffer(this.target);
+    gl.deleteFramebuffer(this.flat);
+    gl.deleteTexture(this.texture);
+    for (const b of this.buffers) gl.deleteRenderbuffer(b);
+  }
+}

@@ -3,6 +3,7 @@ import type { Lang } from './content/types.ts';
 import { load, save, saveLang, seen } from './store.ts';
 import { Layers } from './ui/layers.ts';
 import { Stubs } from './ui/stubs.ts';
+import { Tongue } from './ui/tongue.ts';
 import { BARE, below } from './world/journey.ts';
 import type { World } from './world/world.ts';
 
@@ -13,14 +14,15 @@ const $ = <T extends Element>(s: string): T => {
   return e;
 };
 const query = new URLSearchParams(location.search);
-const lang = root.lang as Lang,
-  base = root.dataset.root ?? './';
+let lang = root.lang as Lang;
+// Адрес страницы меняется вместе с языком, а картинки остаются на месте: путь к ним нужен полный.
+const base = new URL(root.dataset.root ?? './', location.href).href;
 const still = root.classList.contains('still');
 const say = $<HTMLElement>('#say');
 
-document.querySelectorAll<HTMLAnchorElement>('[data-lang]').forEach((a) => {
-  a.addEventListener('click', () => saveLang(a.dataset.lang as Lang));
-});
+/** Что переклеивается при смене языка: всё, что лежит поверх стены. Сами афиши меняет сцена. */
+const SCRAPS =
+  '.bar nav a, .bar .lang, .corner__txt, .grip__hint, .go span, .again, .end__cap, .foot__in > *';
 if (query.get('lang') === lang) {
   saveLang(lang);
   query.delete('lang');
@@ -59,6 +61,8 @@ async function start(): Promise<void> {
   const portrait = (): boolean => frame.offsetWidth < frame.offsetHeight;
   const shape = (): 'land' | 'port' => (portrait() ? 'port' : 'land');
 
+  // Цикл появится ниже, когда стена готова. До этого будить некого.
+  let stir: () => void = () => undefined;
   const world: World = new Scene(canvas, {
     base,
     lang,
@@ -73,10 +77,11 @@ async function start(): Promise<void> {
       onDetach: (s) => {
         const key = `pnb:scraps:${shape()}` as const;
         save(key, [...load(key, []), s].slice(-24));
-        void ticket();
+        staleTicket = true;
         const under = leaves[below(s.sheet)]?.querySelector('h3, h2, .end__told')?.textContent;
         say.textContent = `${say.dataset.torn ?? ''} ${under ?? ''}`;
       },
+      onWake: () => stir(),
       onChange: () => {
         save(`pnb:rips:${shape()}`, world.saved.slice(-60));
         torn();
@@ -99,9 +104,12 @@ async function start(): Promise<void> {
   /** Билет на голом заборе. Рисуем, только когда до него дошли, или когда обрывков прибавилось. */
   const card = $<HTMLCanvasElement>('.end__ticket'),
     cap = $<HTMLElement>('.end__cap');
-  let wantTicket = false;
+  let staleTicket = true,
+    drawing = false;
   async function ticket(): Promise<void> {
-    if (!wantTicket) return;
+    if (drawing) return;
+    drawing = true;
+    staleTicket = false;
     const mine = load(`pnb:scraps:${shape()}`, []);
     if (mine.length) cap.textContent = cap.dataset.yours ?? '';
     await drawTicket(
@@ -111,6 +119,7 @@ async function start(): Promise<void> {
       null,
       'Post No Bills',
     );
+    drawing = false;
     world.setTicket(card);
   }
 
@@ -127,7 +136,7 @@ async function start(): Promise<void> {
     if (fresh) {
       world.layScraps(load(`pnb:scraps:${shape()}`, []));
       torn();
-      void ticket();
+      staleTicket = true;
     }
     measureLeaves();
   };
@@ -135,6 +144,19 @@ async function start(): Promise<void> {
 
   const now = Math.floor(stageNow());
   const intro = root.classList.contains('first');
+  let paste: { t: number; stroke: number } | null = null;
+  // Слушаем с самого начала: нетерпеливый человек мог нажать, пока стена ещё едет по сети.
+  let skipped = false;
+  if (intro)
+    for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const)
+      addEventListener(
+        e,
+        () => {
+          skipped = true;
+          endIntro();
+        },
+        { once: true, passive: true },
+      );
   const first = intro ? [BARE, 0] : [now, Math.min(now + 1, BARE)];
   await world.loadFirst(first);
   world.setStage(stageNow(), true);
@@ -143,11 +165,17 @@ async function start(): Promise<void> {
   let last = 0,
     handle = 0,
     idle = 0,
-    lag = 0,
-    cost = 0,
-    frames = 0;
-  let paste: { t: number; stroke: number } | null = null;
+    span = 0;
+  const spans: number[] = [];
+  let gust = -1;
   const stubs = new Stubs(world, sound, say, still);
+  const layers = new Layers(
+    world,
+    sound,
+    () => ({ base, lang, frame }),
+    still,
+    () => stir(),
+  );
   const tick = (t: number): void => {
     handle = 0;
     const raw = last ? (t - last) / 1000 : 1 / 60;
@@ -159,16 +187,26 @@ async function start(): Promise<void> {
     last = t;
     const dt = Math.min(raw, 0.05);
     if (paste) {
-      paste.t += dt / 1.9;
-      const e = Math.min(1, paste.t);
-      if (Math.floor(e * 5.5) !== paste.stroke) {
-        paste.stroke = Math.floor(e * 5.5);
+      paste.t += dt / 2.3;
+      const stroke = Math.floor(paste.t * 6.5);
+      if (stroke !== paste.stroke) {
+        paste.stroke = stroke;
         sound.paste();
       }
-      world.setPaste(paste.t >= 1 ? null : e * e * (3 - 2 * e) * 0.5 + e * 0.5);
-      if (paste.t >= 1) paste = null;
+      world.setPaste(paste.t >= 1 ? null : paste.t);
+      if (paste.t >= 1) endIntro();
     }
-    const busy = world.frame(dt);
+    if (gust >= 0) {
+      gust += dt / 0.48;
+      if (gust >= 1) {
+        gust = -1;
+        sound.paste();
+      }
+      world.setGust(gust < 0 ? null : gust);
+    }
+    const peeling = layers.frame(dt);
+    // Пока лист меню едет, стена под ним замерла: весь кадр достаётся ему.
+    const busy = peeling || world.frame(dt);
     root.classList.toggle('calm', world.calm && world.sheet < 13 && !paste);
     // Подсказка нужна дважды: на первой афише и когда программа кончилась и пошли прошлые годы.
     root.classList.toggle(
@@ -177,17 +215,16 @@ async function start(): Promise<void> {
     );
     root.classList.toggle('at-tickets', world.calm && world.sheet === 13);
     root.classList.toggle('at-end', world.sheet === 16);
-    if (world.sheet >= 14 && !wantTicket) {
-      wantTicket = true;
-      void ticket();
-    }
+    if (world.sheet >= 13 && staleTicket) void ticket();
     idle = busy ? 0 : idle + 1;
     if (busy && raw < 0.2) {
-      cost += raw;
-      if (++frames === 50) {
-        lag = cost / frames > 0.023 ? lag + 1 : 0;
-        if (lag === 2 && world.degrade()) lag = 0;
-        cost = frames = 0;
+      span += raw;
+      spans.push(raw);
+      // Раз в две секунды смотрим на медленные кадры, а не на средний: рывки прячутся именно в них.
+      if (span > 2) {
+        spans.sort((a, b) => a - b);
+        if ((spans[Math.floor(spans.length * 0.9)] ?? 0) > 0.02) world.soften();
+        spans.length = span = 0;
       }
     }
     if (busy || !still) wake();
@@ -196,7 +233,7 @@ async function start(): Promise<void> {
   const wake = (): void => {
     if (!handle && !document.hidden) handle = requestAnimationFrame(tick);
   };
-  const stir = (): void => {
+  stir = (): void => {
     idle = 0;
     wake();
   };
@@ -234,44 +271,58 @@ async function start(): Promise<void> {
   });
 
   // ---------- Интро ----------
-  const endIntro = (): void => {
+  function endIntro(): void {
     if (!paste) return;
     paste = null;
     world.setPaste(null);
-  };
+    root.classList.remove('first');
+  }
+  // Драйвер дособирает шейдеры сейчас, пока на экране неподвижная картинка.
+  if (intro) await world.loadBrush().catch(() => undefined);
+  world.warm();
   root.classList.add('live');
   // Пока грузилось, человек мог уже уйти вниз: тогда клеить у него за спиной незачем.
   if (intro && scrollY > 8) root.classList.remove('first');
   else if (intro) {
     seen();
-    // Слушаем до загрузки щётки: нетерпеливый человек мог нажать, пока она едет.
-    let skip = false;
-    for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const)
-      addEventListener(
-        e,
-        () => {
-          skip = true;
-          endIntro();
-        },
-        { once: true, passive: true },
-      );
-    await world.loadBrush().catch(() => undefined);
-    if (!skip) {
+    if (!skipped) {
       paste = { t: 0, stroke: -1 };
       world.setPaste(0);
-    }
-    root.classList.remove('first');
+    } else root.classList.remove('first');
+  }
+  // Вернулись на ту же стену: ветер только поддул край афиши.
+  else if (root.classList.contains('back') && scrollY < 8) {
+    gust = 0;
+    root.classList.remove('back');
   }
   wake();
-  void world.loadRest().then(stir);
+  void world.loadRest().then(() => {
+    stir();
+    // Меню собираем последним и в простое: до первого нажатия время есть.
+    const later = window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 200));
+    const when = (): void => {
+      if (paste) setTimeout(when, 400);
+      else
+        later(() => {
+          void layers.prepare().then(() => later(() => void ticket()));
+        });
+    };
+    when();
+  });
 
   // ---------- Рука ----------
   const wall = $<HTMLElement>('main');
   let held = -1;
+  /** Палец у бокового края. Повёл вбок, рвём; повёл вверх или вниз, браузер листает и сам отменяет касание. */
+  let pinch: { id: number; x: number; y: number; el: HTMLElement } | null = null;
   const down = (e: PointerEvent, el: HTMLElement): void => {
     if (e.button !== 0 || held >= 0 || paste) return;
-    // Пальцем рвём только за край в отдельной зоне, остальная афиша остаётся прокрутке.
-    if (e.pointerType === 'touch' && el !== grip) return;
+    if (e.pointerType === 'touch' && el !== grip) {
+      pinch = (e.target as Element).closest('.edge')
+        ? { id: e.pointerId, x: e.clientX, y: e.clientY, el }
+        : null;
+      return;
+    }
     if (!world.grab(e.clientX, e.clientY)) return;
     held = e.pointerId;
     el.setPointerCapture(held);
@@ -279,7 +330,22 @@ async function start(): Promise<void> {
     e.preventDefault();
     stir();
   };
-  for (const el of [wall, grip]) {
+  const over = $<HTMLElement>('.over');
+  over.addEventListener('pointermove', (e) => {
+    if (pinch?.id !== e.pointerId) return;
+    const { x, y, el } = pinch,
+      dx = Math.abs(e.clientX - x);
+    if (dx < 6 || dx < Math.abs(e.clientY - y) * 0.7) return;
+    pinch = null;
+    if (!world.grab(x, y)) return;
+    held = e.pointerId;
+    el.setPointerCapture(held);
+    stir();
+  });
+  for (const n of ['pointerup', 'pointercancel'] as const)
+    over.addEventListener(n, () => (pinch = null));
+  const edges = [...document.querySelectorAll<HTMLElement>('.edge')];
+  for (const el of [wall, grip, ...edges]) {
     el.addEventListener('pointerdown', (e) => {
       if ((e.target as Element).closest('a, input') && el === wall) return;
       down(e, el);
@@ -320,14 +386,35 @@ async function start(): Promise<void> {
     grip.focus({ preventScroll: true });
     stir();
   });
-  if (matchMedia('(pointer: coarse)').matches) {
+  const touchHint = (): void => {
+    if (!matchMedia('(pointer: coarse)').matches) return;
     const hint = $<HTMLElement>('.grip__hint');
     hint.textContent = hint.dataset.touch ?? '';
-  }
+  };
+  touchHint();
 
   // ---------- Остальное ----------
   stubs.attach(stir);
-  new Layers(world, sound, still, stir);
+  new Tongue(
+    {
+      scraps: SCRAPS,
+      play: (to, swap) => {
+        if (paste) endIntro();
+        stir();
+        return world.setLang(to, swap).then(stir);
+      },
+      after: (to) => {
+        lang = to;
+        stubs.relabel();
+        layers.relabel();
+        touchHint();
+        staleTicket = true;
+        say.textContent = root.lang === 'ru' ? 'Русская версия' : 'English version';
+        stir();
+      },
+    },
+    still,
+  );
   const sweep = $<HTMLButtonElement>('.sweep');
   sweep.addEventListener('click', () => {
     world.sweep();

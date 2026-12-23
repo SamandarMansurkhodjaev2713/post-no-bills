@@ -19,9 +19,6 @@
     "posters": "node art/posters.mjs",
     "textures": "node art/bake.mjs"
   },
-  "dependencies": {
-    "gsap": "3.15.1"
-  },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
     "@eslint/js": "10.0.1",

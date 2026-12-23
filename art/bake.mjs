@@ -162,14 +162,28 @@ const out = await page.evaluate(() => {
         rr += (m * 0.98 - rr) * grey; gg += (m * 0.97 - gg) * grey; bb += (m * 0.95 - bb) * grey;
         for (const [sx, sy] of screws) {
           const ex = x - sx, ey = y - sy, e = Math.hypot(ex, ey);
-          if (e < 40 && ey > 0 && Math.abs(ex) < 5) { const k = (1 - ey / 40) * 0.16; rr -= k * 0.4; gg -= k * 0.8; bb -= k; }
+          // Ржавчина: ореол вокруг шляпки и потёк вниз, который дождь вёл по волокну.
+          const wob = Math.sin(y / 17 + sx) * 1.6, run = 150 + (sx * 7) % 90;
+          if (ey > 0 && ey < run && Math.abs(ex + wob) < 8) {
+            const k = (1 - ey / run) ** 1.4 * (1 - Math.abs(ex + wob) / 8) * (0.55 + 0.45 * vn(x / 1.3, y / 30, 4096, 4096, 283)) * 0.34;
+            rr -= k * 0.42; gg -= k * 0.8; bb -= k * 0.95;
+          }
+          if (e < 17) { const k = (1 - e / 17) * 0.3; rr -= k * 0.4; gg -= k * 0.85; bb -= k; }
           if (e < 9) {
             const cross = (Math.abs(ex) < 1.6 && Math.abs(ey) < 5) || (Math.abs(ey) < 1.6 && Math.abs(ex) < 5);
             const v = e > 7.4 ? 0.16 : cross ? 0.12 : 0.46 - (ey - ex) * 0.018;
-            rr = v; gg = v * 0.96; bb = v * 0.88;
+            const rust = ss(0.35, 0.62, vn(x / 2.6, y / 2.6, 4096, 4096, 287));
+            rr = v * (1 + rust * 0.12) + rust * 0.05; gg = v * (0.96 - rust * 0.42); bb = v * (0.88 - rust * 0.6);
           }
         }
-        const edge = Math.min(x, PW - 1 - x, y, PH - 1 - y), k = edge < 3 ? 0.16 : 1 - 0.35 * Math.exp(-(edge - 3) / 7);
+        const edge = Math.min(x, PW - 1 - x, y, PH - 1 - y), side = Math.min(x, PW - 1 - x);
+        let k = edge < 3 ? 0.13 : 1 - 0.35 * Math.exp(-(edge - 3) / 7);
+        // Левый торец чуть выступает: видны пять слоёв шпона, поперечные темнее.
+        if (x >= 3 && x < 14 && side === x) {
+          const ply5 = Math.floor((x - 3) / 2.2) % 2, rough = vn(x, y / 5, 4096, 4096, 293);
+          k = (ply5 ? 0.5 : 0.86) * (0.8 + rough * 0.35);
+          if (ply5 && vn(1, y / 9, 4096, 4096, 297) > 0.86) k *= 0.35;
+        } else if (x < 19 && side === x) k = 1.14;
         d[i] = clamp(rr * k) * 255; d[i + 1] = clamp(gg * k) * 255; d[i + 2] = clamp(bb * k) * 255; d[i + 3] = 255;
       }
   }, 0.84);

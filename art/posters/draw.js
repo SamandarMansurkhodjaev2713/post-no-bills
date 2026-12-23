@@ -181,7 +181,7 @@
       dots(g, 0, 0, W, H, P ? 13 : 16, 0.38, cone(cx, cy, R));
       // Под мелкими строками краски нет: набор читается по чистой бумаге.
       if (P) {
-        g.clearRect(W * 0.6 - 26, 640, W, 356);
+        g.clearRect(W * 0.6 - 26, 690, W, 262);
         g.clearRect(0, H - 116, W, 116);
       } else g.clearRect(1330, 958, W, H);
     });
@@ -201,14 +201,14 @@
         row(g, T.hero.dates, F.league, 104, m, 146, 432);
         row(g, T.hero.city, F.league, 104, m + 500, 146, W - m * 2 - 506, { align: 'right' });
         const q = T.hero.line.split('. ');
-        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.league, 104, W * 0.6, 748 + i * 112, W * 0.4 - m));
+        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.league, 104, W * 0.6, 804 + i * 112, W * 0.4 - m));
         row(g, T.lang === 'ru' ? 'Музыка и плакат, девятый год' : 'Music and posters, year nine', F.text, 38, m, H - 56, W - m * 2);
       } else {
         const x = 1360, w = W - m - x;
         row(g, T.hero.dates, F.league, 176, x, 770, w);
         row(g, T.hero.city, F.league, 176, x, 936, w);
         const q = T.hero.line.split('. ');
-        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.text, 46, x, 1016 + i * 58, w));
+        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.text, 50, x, 1028 + i * 66, w));
       }
     }, { dx: -2, dy: 1 });
     return p.c;

@@ -241,7 +241,6 @@ img {
   transform-origin: 100% 0;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 82% 71%, 60% 62%, 47% 34%, 18% 24%);
   transition: transform 0.38s var(--give);
-  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.5));
 }
 .corner__fan i:nth-child(1) {
   --c: #ffd400;
@@ -435,6 +434,18 @@ html:not(.gl) .bar {
 }
 .again:hover {
   background: #fff;
+}
+
+/* Края афиши для пальца: вбок тянет бумагу, вверх и вниз по-прежнему листает. */
+.edge {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 58px;
+  touch-action: pan-y;
+  cursor: grab;
+}
+.edge--r {
+  inset: 0 0 0 auto;
 }
 
 /* ---- Корешок: держится на перфорации, под рукой отгибается, по нажатию отрывается ---- */
@@ -706,25 +717,27 @@ html:not(.gl) .corner {
   display: none;
 }
 
-/* ---- Меню: угол стены отогнут, видны слои по годам ---- */
+/* ---- Меню: стену завернули за угол. Бумагу рисует холст, буквы и нажатия остаются странице ---- */
 .layers {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgb(20 19 17 / 0.8);
+  overflow: hidden;
+  touch-action: none;
 }
-/* Под открытым меню нет ни кнопок стены, ни подвала: их строки спорили бы с пунктами. */
-:root:has(.layers:not([hidden])) :is(.over, .foot) {
+.layers.shut {
   visibility: hidden;
+  pointer-events: none;
+}
+.layers canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 .layers ul {
   position: absolute;
-  right: 0;
-  top: 0;
-  --s: min(100vh, 100vw);
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
+  inset: 0;
   pointer-events: none;
 }
 .layers li {
@@ -736,26 +749,18 @@ html:not(.gl) .corner {
   top: 0;
   width: calc(var(--d) * 1.6);
   height: calc(var(--d) * 1.6);
-  pointer-events: none;
-  filter: drop-shadow(-2px 3px 3px rgb(0 0 0 / 0.55)) drop-shadow(-8px 12px 12px rgb(0 0 0 / 0.3));
 }
 .layers li a {
   position: absolute;
   inset: 0;
-  background: #f4efe3 url('/tex/paper.webp') 0 0 / 420px;
-  background-blend-mode: hard-light;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
   text-decoration: none;
   pointer-events: auto;
   color: var(--ink);
-}
-.layers li i {
-  position: absolute;
-  inset: 0;
-  /* Серое 50 % при hard-light краску не меняет, складки её светлят и темнят. */
-  background:
-    url('/tex/paper.webp') calc(var(--i) * 137px) calc(var(--i) * 91px) / 420px,
-    var(--c);
-  background-blend-mode: hard-light;
+  font:
+    min(5.6vh, 5.6vw)/1 League,
+    Impact,
+    sans-serif;
 }
 .layers li.dark a {
   color: #fff;
@@ -765,28 +770,53 @@ html:not(.gl) .corner {
   position: absolute;
   left: 50%;
   top: 50%;
+  padding: 0.1em 0.3em 0;
   transform: translate(-50%, -50%)
     translate(calc(var(--w) * var(--k)), calc(var(--w) * var(--k) * -1)) rotate(45deg);
+  transition: scale 0.3s var(--give);
 }
-.layers li a:hover {
-  filter: brightness(1.12);
+.layers li a:hover span,
+.layers li a:focus-visible span {
+  scale: 1.28;
 }
-.layers li a:hover span {
-  text-decoration: underline;
-  text-underline-offset: 0.12em;
+/* Где вы сейчас: год заклеен этикеткой. */
+.layers li a[aria-current] span {
+  background: var(--paper);
+  color: var(--ink);
 }
-.layers li a {
+.layers li a:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+.layers li a:focus-visible span {
+  outline: 3px solid var(--ink);
+  box-shadow: 0 0 0 6px var(--paper);
+}
+/* Холст не завёлся: те же полосы без рваных краёв. */
+.layers:not(.paper) {
+  background: #c9c3b3;
+}
+.layers:not(.paper) li a {
+  background: var(--c);
+}
+.layers__note {
+  position: absolute;
+  left: 40px;
+  top: 7vh;
+  max-width: 4.6em;
   font:
-    min(5.6vh, 5.6vw)/1 League,
-    Impact,
+    clamp(26px, 3.2vw, 50px)/0.95 Sten,
+    League,
     sans-serif;
+  rotate: -4deg;
+  color: rgb(20 19 17 / 0.5);
+  pointer-events: none;
 }
 .layers__side {
   position: absolute;
   left: 0;
   bottom: 0;
   padding: 32px 40px calc(32px + var(--sab));
-  color: var(--paper);
   display: grid;
   gap: 14px;
   justify-items: start;
@@ -794,17 +824,50 @@ html:not(.gl) .corner {
 .layers__side nav {
   display: grid;
   gap: 2px;
+  justify-items: start;
 }
 .layers__side nav a {
   font:
-    56px/1.02 League,
+    clamp(56px, 6.4vw, 104px)/0.98 League,
     Impact,
     sans-serif;
   text-decoration: none;
   min-height: 48px;
+  display: flex;
+  align-items: center;
 }
-.layers__side nav a:hover {
-  color: var(--red);
+.layers__side nav span {
+  display: block;
+  position: relative;
+  transition:
+    transform 0.34s var(--give),
+    clip-path 0.34s var(--give);
+  transform-origin: 0 100%;
+}
+/* Каждый пункт ведёт себя как то, куда он ведёт. Кто играет: строка афиши подпрыгнула. */
+.layers__side nav a:nth-child(1):is(:hover, :focus-visible) span {
+  transform: scaleY(1.22);
+}
+/* Билеты: корешок держится за левый край и отгибается. */
+.layers__side nav a:nth-child(2) span {
+  padding: 0.06em 0.22em 0 0;
+}
+.layers__side nav a:nth-child(2):is(:hover, :focus-visible) span {
+  transform: rotate(5deg) translate(6px, 2px);
+  color: #b3140a;
+}
+/* Полезно знать: пунктир маршрута с карты. */
+.layers__side nav a:nth-child(3) span::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 6px;
+  background: radial-gradient(circle at 3px 3px, var(--ink) 2.6px, transparent 3.1px) 0 0 / 15px 6px;
+  transition: clip-path 0.4s ease-out;
+  clip-path: inset(0 100% 0 0);
+}
+.layers__side nav a:nth-child(3):is(:hover, :focus-visible) span::after {
+  clip-path: inset(0);
 }
 .lamp {
   display: flex;
@@ -832,19 +895,26 @@ html:not(.gl) .corner {
   place-items: center;
   min-height: 44px;
   padding: 0 14px;
-  background: #3a3630;
+  background: var(--paper);
 }
 .lamp input:checked + span {
-  background: var(--paper);
-  color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
 }
 .lamp input:focus-visible + span {
-  outline: 3px solid var(--paper);
+  outline: 3px solid var(--ink);
   outline-offset: 2px;
 }
-.layers :focus-visible {
-  outline-color: var(--paper);
-  box-shadow: 0 0 0 3px var(--ink);
+
+/* ---- Рулон, из которого раскатывается полоска с новым языком ---- */
+.roll {
+  position: fixed;
+  z-index: 60;
+  width: 14px;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, #8d877a, #e9e4d6 38%, #cfc9ba 60%, #77705f);
+  box-shadow: 5px 3px 7px rgb(20 10 0 / 0.5);
 }
 
 /* ---- Касса: квитанция на стене ---- */
@@ -1248,7 +1318,7 @@ summary {
     gap: 8px;
   }
   .layers__side nav a {
-    font-size: 46px;
+    font-size: 54px;
   }
 }
 @media (max-height: 620px) and (min-aspect-ratio: 1/1) {
@@ -1337,6 +1407,23 @@ summary {
     border: 2px solid;
     -webkit-mask: none;
     mask: none;
+  }
+}
+@media (max-aspect-ratio: 1/1) and (max-height: 760px) {
+  .layers li {
+    --d: calc((9 - var(--i)) * var(--w) + 62px);
+    width: calc(var(--d) * 1.08);
+    height: calc(var(--d) * 1.08);
+  }
+  .layers li a {
+    font-size: 26px;
+  }
+  .layers__side {
+    gap: 2px;
+  }
+  .layers__side nav a {
+    font-size: 42px;
+    min-height: 44px;
   }
 }
 /* На низком телефоне шапка вплотную к афише. Опускаем стену, чтобы ярлык висел у того края, за который тянуть. */

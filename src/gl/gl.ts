@@ -84,6 +84,20 @@ export class Program {
   }
 }
 
+/** Компиляция идёт в драйвере параллельно: ждём, не блокируя страницу. */
+export async function compiled(
+  gl: WebGL2RenderingContext,
+  programs: readonly Program[],
+): Promise<void> {
+  const ext = gl.getExtension('KHR_parallel_shader_compile');
+  if (ext)
+    while (
+      !programs.every((p) => gl.getProgramParameter(p.handle, ext.COMPLETION_STATUS_KHR) as boolean)
+    )
+      await new Promise((r) => setTimeout(r, 12));
+  for (const p of programs) p.finish();
+}
+
 export class Grid {
   private readonly vao: WebGLVertexArrayObject;
   private readonly count: number;

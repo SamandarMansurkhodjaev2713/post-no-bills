@@ -9,7 +9,7 @@ export class Stubs {
   private mask = load('pnb:stubs', 0);
   private readonly buttons = [...document.querySelectorAll<HTMLButtonElement>('.tab')];
   private readonly go = document.querySelector<HTMLAnchorElement>('.go');
-  private readonly text = this.go?.textContent.trim() ?? '';
+  private text = this.go?.textContent.trim() ?? '';
 
   constructor(
     private readonly world: World,
@@ -43,6 +43,12 @@ export class Stubs {
       b.addEventListener('pointerleave', lift(false));
       b.addEventListener('blur', lift(false));
     });
+  }
+
+  /** Страница сменила язык и вернула кнопке исходную подпись. */
+  relabel(): void {
+    this.text = this.go?.textContent.trim() ?? '';
+    this.show();
   }
 
   private show(): void {

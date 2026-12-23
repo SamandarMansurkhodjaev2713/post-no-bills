@@ -29,14 +29,15 @@ uniform sampler2D uRelief;
 uniform sampler2DArray uPosters;  // крупные, только ближайшие листы
 uniform sampler2DArray uSmall;    // маленькие оттиски всех листов
 uniform float uSlot[${MAX_SHEETS}];          // где лежит крупный, −1 если нигде
+uniform float uSharp[${MAX_SHEETS}];         // насколько он уже проявился
 uniform sampler2DArray uHand;
 uniform sampler2DArray uLeft;
 
 vec3 poster(vec2 uv, float s){
   // Обе выборки делаем всегда: в ветке у них не было бы производных для мипов.
-  float at = uSlot[int(s + .5)];
-  vec3 a = texture(uSmall, vec3(uv, s)).rgb, b = texture(uPosters, vec3(uv, max(at, 0.))).rgb;
-  return at < 0. ? a : b;
+  int id = int(s + .5);
+  vec3 a = texture(uSmall, vec3(uv, s)).rgb, b = texture(uPosters, vec3(uv, max(uSlot[id], 0.))).rgb;
+  return mix(a, b, uSharp[id]);
 }
 float n1(vec2 p){ return texture(uNoise, p / 256.).r; }
 vec4 n4(vec2 p){ return texture(uNoise, p / 256.); }
@@ -47,7 +48,7 @@ float fibre(vec2 q){
   return (n1(q * 8.3 + 3.) - .5) * .044 + (n1(q * 34.) - .5) * .017 + (n1(q * 95. + 9.) - .5) * .009 + (n1(q * 330.) - .5) * .0036;
 }
 // Ширина белой кромки: верхний слой с краской отрывается раньше, чем сердцевина.
-float rimWidth(vec2 q){ float n = n1(q * 21. + 40.); return .0014 + .021 * n * n * n + .0022 * n1(q * 240.); }
+float rimWidth(vec2 q){ float n = n1(q * 21. + 40.); return .0022 + .036 * n * n * n + .0034 * n1(q * 240.) * n1(q * 90. + 7.); }
 
 float jag(float t, float s){
   float a = n1(vec2(t * 3.1, s * 7.7)) - .5, b = n1(vec2(t * 11. + 31., s * 5.3)) - .5, c = n1(vec2(t * 47., s * 3.1 + 8.)) - .5;
@@ -159,7 +160,6 @@ uniform float uDpr;
 uniform int uCount;
 uniform vec2 uSheet[${MAX_SHEETS}];  // лист, состояние
 uniform vec4 uJit[${MAX_SHEETS}];    // сдвиг, поворот, помятость
-uniform float uLeftMix;
 uniform sampler2D uPly;
 uniform sampler2D uPave;
 uniform sampler2D uShadow;
@@ -168,7 +168,9 @@ uniform vec4 uTicketRect;            // середина, половины ст�
 uniform vec2 uTicketRot;             // наклон, видимость
 uniform vec4 uHover[2];              // приподнятая кромка: точка, радиус, подъём / направление
 uniform vec4 uCross;                 // подмена листа без движения: с какого, на какой, доля
-uniform vec4 uWet;                   // свежий клей: y кромки, сила, блеск, x щётки
+uniform vec4 uWet;                   // свежий клей: y кромки листа, сила, докуда намазан забор, складки
+uniform float uAir;                  // есть ли бумага в воздухе: без неё тени искать незачем
+uniform vec4 uSwap;                  // смена языка: лист, ячейка нового, ход, число полос
 out vec4 o;
 
 vec3 ply(vec2 p, out vec3 n){
@@ -179,6 +181,38 @@ vec3 ply(vec2 p, out vec3 n){
   float l = dot(c, vec3(.4)), lx = dot(texture(uPly, u + vec2(e, 0.)).rgb, vec3(.4)), ly = dot(texture(uPly, u + vec2(0., e * .5)).rgb, vec3(.4));
   n = normalize(vec3((l - lx) * 1.7, (ly - l) * 1.7, 1.));
   return c;
+}
+
+// Мокрая полоса с новым языком раскатывается из рулона. x: сколько уже за рулоном, y: до шва, z: куда едет.
+vec3 strip(vec2 Q){
+  float h = 2. / uSwap.w, y = (1. - Q.y) / h, id = clamp(floor(y), 0., uSwap.w - 1.);
+  float dir = mod(id, 2.) < .5 ? 1. : -1., L = uRes.x / uView.z * .5 + .3;
+  float p = clamp(uSwap.z * 1.5 - id / uSwap.w * .6, 0., 1.);
+  float lag = (n1(vec2(Q.y * 9., id * 31.)) - .5) * .05;
+  return vec3(mix(-L, L, p * p * (3. - 2. * p)) - Q.x * dir + lag, min(y - id, id + 1. - y) * h, dir);
+}
+const float ROLL = .062;
+
+// Скобы степлера: 13 мм проволоки, одна ножка иногда вылезла. x: насколько мы в металле, y: тень и ржавый потёк под ней.
+vec3 staple(vec2 q, vec2 cell, float keep){
+  vec2 id = floor(q / cell), f = q - (id + .5) * cell;
+  vec4 h = n4(id * 7. + 3.5);
+  // Прихватывали края афиш, поэтому у края скоб гуще.
+  if (h.x > keep) return vec3(0.);
+  f = rot(f - (h.yz - .5) * cell * .5, (h.w - .5) * 1.5);
+  float bar = max(abs(f.x) - .0066, abs(f.y) - .00085);
+  float px = 1. / (uView.z * 2.);
+  float down = smoothstep(.0085, .001, abs(f.x)) * smoothstep(-.075, -.004, f.y) * step(f.y, 0.) * n1(vec2(f.x * 900., id.x)) ;
+  return vec3(smoothstep(px, -px, bar), max(smoothstep(.0035, 0., max(abs(f.x) - .006, abs(f.y + .0016) - .0006)), 0.), down * h.y);
+}
+// Загнутый угол: у каждого листа свой. Возвращает расстояние до линии сгиба и до кромки отогнутого клочка.
+vec2 dogEar(vec2 q, float sheet, out vec2 side){
+  vec4 h = n4(vec2(sheet * 9. + 2.5, 77.5));
+  side = sheet < .5 ? vec2(1., 1.) : vec2(h.x > .5 ? 1. : -1., h.y > .4 ? -1. : 1.);
+  float f = sheet < .5 ? .078 : .03 + .06 * h.z;
+  vec2 b = uHalf - q * side;
+  float e = (b.x + b.y * (1. + h.w * .5)) * .7071, t = abs(b.x - b.y) * .7071;
+  return vec2(e - f, 2. * f - e - t);
 }
 
 float handHole(vec2 q, float sheet){
@@ -217,18 +251,32 @@ void main(){
   vec3 alb = vec3(0.), n = vec3(0., 0., 1.);
   float gloss = .02, ao = 1., thick = 0.;
   bool hit = false;
+  vec3 wrap = vec3(-9., 1., 1.);
+  if (uSwap.x >= 0. && abs(Q.y) < 1.) wrap = strip(Q);
 
   for (int i = 0; i < uCount; i++) {
     vec2 s = uSheet[i];
     vec4 j = uJit[i];
     vec2 q = rot(q0 - j.xy - vec2(k * .004, k * .011 * sin(s.x * 3. + k)), j.z + k * .006 * cos(s.x * 5.));
     vec2 b = uHalf - abs(q);
-    float cut = min(b.x, b.y) + (n1(q * 60. + s.x) - .5) * .003;
+    float cut = min(b.x, b.y);
     if (cut < -.03) continue;
+    bool gone = s.y > .5 && s.y < 1.5;
+    float rest = 0.;
+    if (gone) {
+      // От снятого листа остались клочья по краям. Посередине его нет, и считать дальше нечего.
+      rest = (texture(uLeft, vec3(posterUv(q), s.x)).r - .5) * .2;
+      if (rest < -.06) continue;
+    }
+    cut += (n1(q * 60. + s.x) - .5) * .003;
+    vec2 side = vec2(1.), ear = vec2(1., -1.);
+    if (!gone) ear = dogEar(q, s.x, side);
+    cut = min(cut, ear.x + (n1(q * 40.) - .5) * .002);
+    bool folded = ear.y > 0. && ear.x > 0.;
     float d = 1.;
     bool torn = false;
-    if (s.y > .5 && s.y < 1.5) {
-      d = (texture(uLeft, vec3(posterUv(q), s.x)).r - .5) * .2 * uLeftMix - (1. - uLeftMix) + fib;
+    if (gone) {
+      d = rest + fib;
       torn = true;
     } else {
       float hand = k == 0. ? handHole(q0, s.x) : -1.;
@@ -268,9 +316,13 @@ void main(){
     }
     if (d > 0. && cut > 0.) {
       vec2 uv = posterUv(q);
-      vec3 c = poster(uv, s.x);
+      vec3 c = poster(uv, s.x), fresh = texture(uPosters, vec3(uv, max(uSwap.y, 0.))).rgb;
+      if (wrap.x > 0. && abs(s.x - uSwap.x) < .5) c = fresh;
       if (uCross.z > 0. && abs(s.x - uCross.x) < .5) c = mix(c, poster(uv, uCross.y), uCross.z);
-      n = reliefN(q, s.x + 1., j.w);
+      // Под щёткой лист ещё в пузырях, выше они уже разглажены ладонью.
+      float crease = i == 0 && uWet.w > 0. ? uWet.w * exp(-max(q.y - uWet.x, 0.) * 2.6) : 0.;
+      if (wrap.x > 0.) crease = max(crease, exp(-wrap.x * 1.8) * (1. - uSwap.z));
+      n = reliefN(q, s.x + 1., j.w + crease * 1.7);
       float g = paste(q, s.x + 1.);
       // Старая бумага желтеет и собирает грязь к низу.
       float old = clamp((s.x - 4.) / 9., 0., 1.) * step(s.x, 12.5);
@@ -278,6 +330,25 @@ void main(){
       c *= 1. - .1 * smoothstep(.45, .75, fbm(q * vec2(2.2, 1.1) + s.x * 9.)) - .1 * smoothstep(-.5, -1., q.y) * fbm(q * 6.);
       c *= .97 + .05 * n1(q * 520.) ;
       gloss = .015 + g * .13;
+      // Мокрая бумага тонкая: сквозь неё чуть видна афиша прошлого года.
+      float under = i + 1 < uCount ? uSheet[i + 1].x : s.x;
+      vec3 ghost = texture(uSmall, vec3(uv, under), 1.).rgb;
+      c *= 1. - .085 * (1. - dot(ghost, vec3(.33))) * (.5 + g);
+      // Клей стекал из-под верхней кромки и засох дорожками.
+      float col_ = floor(q.x * 9.), hd = n1(vec2(col_ * 3.7, s.x * 11.)), dx = abs(fract(q.x * 9.) - .5 - (hd - .5) * .6) / 9.;
+      float top = .98 - fract(hd * 7.3) * 1.2, len = .08 + .3 * fract(hd * 13.7), dy = (top - q.y) / len;
+      float drip = hd > .5 && dy > 0. && dy < 1. ? smoothstep(.0042, .0018, dx + .0012 * sin(q.y * 60.)) : 0.;
+      drip = max(drip, smoothstep(.0075, .004, length(vec2(dx, q.y - top + len))) * step(.5, hd));
+      gloss += drip * .3;
+      c *= 1. - .1 * drip;
+      if (folded) {
+        // Отогнутый клочок: изнанка с серым клеем и отпечатком.
+        float fb = n1(q * vec2(240., 60.));
+        c = mix(vec3(.78, .755, .69), vec3(.9, .88, .83), fb) * (.8 + .2 * smoothstep(0., .02, ear.x));
+        c = mix(vec3(.95), c, smoothstep(0., .0022, ear.y));
+        gloss = .02;
+        torn = false;
+      } else ao *= 1. - .55 * smoothstep(-.022, 0., ear.y) * step(0., ear.x);
       if (torn) {
         float w = rimWidth(q + s.x);
         if (d < w) {
@@ -291,12 +362,25 @@ void main(){
       // Линии сгиба касаются мятого края: лист там отстаёт и ловит свет.
       thick = smoothstep(.03, 0., min(d, cut));
       n = normalize(n + vec3(0., .25, 0.) * thick * (n1(q * 12.) - .3));
+      if (folded) n = normalize(vec3(-side * (.55 - ear.x * 5.), 1.) + (n - vec3(0., 0., 1.)) * .5);
       alb = toLin(c);
+      // Верхний край прихвачен скобами: клей ещё не схватился, а ветер уже есть.
+      if (q.y > uHalf.y - .05 && s.x < 4.5) {
+        vec3 w = staple(vec2(q.x + s.x * .37, q.y - uHalf.y + .05), vec2(.31, .05), .72);
+        alb = mix(alb * (1. - .6 * w.y), vec3(.5, .5, .49), w.x);
+        gloss = mix(gloss, .9, w.x);
+      }
       if (uWet.y > 0. && i == 0) {
         float wet = uWet.y * smoothstep(-.08, .1, q.y - uWet.x);
         float streak = n1(vec2(q.x * 60., q.y * 3.));
         alb *= 1. - wet * .24;
         gloss += wet * (.2 + .35 * streak);
+      }
+      if (wrap.x > 0.) {
+        float wet = exp(-wrap.x * .8) * (1. - uSwap.z * uSwap.z), seam = 1. - smoothstep(.7, 1., uSwap.z);
+        alb *= (1. - wet * .3) * (1. - seam * .45 * smoothstep(.012, .003, wrap.y));
+        alb = mix(alb, vec3(.9), seam * .75 * smoothstep(.004, .001, wrap.y));
+        gloss += wet * (.25 + .5 * n1(vec2(q.x * 4., q.y * 70.)));
       }
       hit = true;
       break;
@@ -315,9 +399,40 @@ void main(){
     alb = mix(alb, vec3(.66, .63, .55), res * .34 * n1(Q * vec2(40., 160.)));
     if (abs(q0.x) < uHalf.x && k == 0.) {
       float ink = poster(posterUv(q0), ${MAX_SHEETS - 1}.).r;
+      float next = texture(uPosters, vec3(posterUv(q0), max(uSwap.y, 0.))).r;
+      if (wrap.x > 0. && uSwap.x > ${MAX_SHEETS - 2}.5) ink = next;
       alb *= mix(.045, 1., ink * ink);
     }
     gloss = .03;
+    // Девять лет клеили и срывали: скобы остались, поржавели и держат клочки.
+    float rimy = smoothstep(.3, .04, min(abs(abs(q0.x) - uHalf.x), abs(abs(Q.y) - uHalf.y)));
+    vec3 w = staple(Q + 3., vec2(.115, .093), .14 + .4 * rimy), w2 = staple(Q.yx * 1.1 + 7., vec2(.19, .16), .16 + .3 * rimy);
+    vec2 cid = floor((Q + 3.) / vec2(.115, .093));
+    vec2 cf = Q + 3. - (cid + .5) * vec2(.115, .093);
+    vec4 ch = n4(cid * 7. + 3.5);
+    // Клочок под скобой: дёрнули лист, а этот кусочек остался. Вытянут туда, куда тянули.
+    vec2 bq = rot(cf - (ch.yz - .5) * vec2(.0575, .0465), ch.w * 6.);
+    float bit = .013 - length(bq * vec2(.55 + ch.w, 1.7)) + (n1(Q * 55. + 3.) - .5) * .026 + (n1(Q * 210.) - .5) * .008;
+    if (ch.x < .02 + .2 * rimy) {
+      if (bit > 0.) {
+        vec3 dye = toLin(ch.w > .66 ? vec3(.11, .25, .78) : ch.w > .33 ? vec3(.86, .28, .22) : vec3(.86, .83, .76));
+        alb = mix(vec3(.74, .71, .64) * (.8 + .3 * n1(Q * 400.)), dye * .8, smoothstep(.002, .005, bit + (n1(Q * 120.) - .5) * .006));
+        n = normalize(vec3((n1(Q * 40.) - .5) * .9, (n1(Q * 40. + 9.) - .5) * .9, 1.));
+      } else ao *= 1. - .45 * smoothstep(-.006, 0., bit);
+    }
+    alb *= 1. - .45 * max(w.z, w2.z) * vec3(.35, .75, 1.);
+    float metal = max(w.x, w2.x);
+    alb = mix(alb * (1. - .65 * max(w.y, w2.y)), mix(vec3(.17, .075, .035), vec3(.33, .31, .29), n1(Q * 900.)), metal);
+    gloss = mix(gloss, .35, metal);
+    if (uWet.z > -5. && abs(Q.y) < 1.03) {
+      // Клей: белёсые полукруглые мазки, чуть темнее сухой фанеры и сильно блестят.
+      float at = uWet.z + (n1(vec2(Q.x * 2.6, 2.)) - .5) * .5 + (n1(vec2(Q.x * 46., 5.)) - .5) * .12;
+      float g = smoothstep(.02, -.05, Q.y - at);
+      float arc = n1(vec2(Q.x * 95. + sin(Q.y * 5.2 + Q.x * 1.7) * 7., Q.y * 3.1)) * .65 + n1(vec2(Q.x * 260. + sin(Q.y * 5.2) * 15., Q.y * 6.)) * .35;
+      alb = mix(alb, alb * .5 + vec3(.09, .085, .07) * arc, g * .85);
+      gloss += g * (.15 + .75 * arc * arc);
+      n = normalize(n + vec3(arc - .5, .5 - arc, 0.) * g * .5);
+    }
     if (uTicketRot.y > 0.) {
       vec2 t = rot(Q - uTicketRect.xy, uTicketRot.x);
       vec2 r = uTicketRect.zw - abs(t);
@@ -329,22 +444,40 @@ void main(){
         vec3 tc = texture(uTicket, vec2(t.x, -t.y) / uTicketRect.zw * .5 + .5).rgb;
         alb = mix(alb, toLin(tc), uTicketRot.y);
         n = reliefN(t, 5.3, .45);
+        // Билет держат две скобы.
+        float pin = max(abs(abs(t.x) - uTicketRect.z + .045) - .0066, abs(t.y - uTicketRect.w + .02) - .0009);
+        alb = mix(alb * (1. - .5 * smoothstep(.004, 0., pin)), vec3(.5, .5, .49), smoothstep(.0004, -.0004, pin));
         ao = mix(ao, 1., uTicketRot.y);
       }
     }
   }
 
+  // Сам рулон: изнанка на цилиндре и тень, которую он гонит перед собой.
+  if (wrap.x < 0. && wrap.x > -ROLL * 3.5) {
+    float u = wrap.x / ROLL + 1.;
+    if (u > -1.) {
+      vec2 rq = vec2(asin(clamp(u, -1., 1.)) * ROLL * 2. + wrap.x, Q.y);
+      float g = n1(rq * vec2(60., 240.));
+      n = normalize(vec3(-u * wrap.z, 0., sqrt(max(1. - u * u, 0.)) + .12) + reliefN(rq, 3.1, .5) * .35);
+      alb = vec3(.56, .53, .47) * (.8 + .3 * g) * (1. - .5 * smoothstep(.006, 0., wrap.y));
+      gloss = .12;
+      ao = 1.;
+    } else ao *= mix(.42, 1., smoothstep(-1., -2.5, u));
+  }
+
   // Тень лоскута: чем выше бумага, тем мягче край.
   float hgt = 0., cov = 0.;
-  for (int i = 0; i < 12; i++) {
-    float a = float(i) * 2.4 + n1(gl_FragCoord.xy * 3.7) * 6.28, r = sqrt((float(i) + .5) / 12.);
-    vec2 t = texture(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * .02).rg;
-    hgt = max(hgt, t.g);
-  }
-  float rad = .006 + hgt * .16;
-  for (int i = 0; i < 12; i++) {
-    float a = float(i) * 2.4 + n1(gl_FragCoord.xy * 3.7) * 6.28, r = sqrt((float(i) + .5) / 12.);
-    cov += texture(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * rad).r;
+  if (uAir > .5) {
+    float turn = n1(gl_FragCoord.xy * 3.7) * 6.28;
+    for (int i = 0; i < 12; i++) {
+      float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 12.);
+      hgt = max(hgt, texture(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * .02).g);
+    }
+    float rad = .006 + hgt * .16;
+    for (int i = 0; i < 12; i++) {
+      float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 12.);
+      cov += texture(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * rad).r;
+    }
   }
   cov = cov / 12. * mix(.92, .62, smoothstep(0., .6, hgt));
 
@@ -552,16 +685,16 @@ void main(){
   } else {
     // Изнанка: серая бумага, полосы клея, отпечаток соседа и просвет своей краски.
     float f = n1(vec2(q.x * 420., q.y * 160.));
-    c = mix(vec3(.93, .915, .875), vec3(.81, .785, .73), f * .4 + .3 * fbm(q * 5. + 9.));
+    c = mix(vec3(.85, .835, .79), vec3(.67, .65, .6), f * .5 + .5 * fbm(q * 5. + 9.));
     float g = paste(q * 1.1, uMine.x + 6.);
     c = mix(c, vec3(.8, .73, .58), g * .42);
     gloss = .03 + g * .3;
     vec3 own = poster(uv, uMine.x);
-    c *= mix(vec3(1.), own, .13);
+    c *= mix(vec3(1.), own, .09);
     if (uUnder >= 0.) {
       vec3 u = poster(uv, uUnder);
       float pick = smoothstep(.5, .64, fbm(q * vec2(9., 5.) + uMine.x * 7.));
-      c *= mix(vec3(1.), u, .12 + pick * .34);
+      c *= mix(vec3(1.), u, .05 + pick * .22);
     }
     if (d < w * .6) c = vec3(.97, .955, .925);
     n = normalize(-N + (side * r.x + upv * r.y) * .8);
@@ -603,5 +736,119 @@ void main(){
   if (c.a < .01) discard;
   vec3 a = toLin(c.rgb / max(c.a, .001));
   o = vec4(toOut(a * (uAmb + uLightCol * (uLight.w > .5 ? .5 : 1.)) ), c.a);
+}
+`;
+
+/**
+ * Меню: лист во всю стену взяли за верхний правый угол и завернули. Всё считаем от угла:
+ * a это расстояние до сгиба поперёк, s вдоль. Полосы лет лежат под листом, пункты напечатаны на изнанке.
+ */
+export const PEEL_FRAG = /* glsl */ `${HEAD}
+uniform vec2 uRes;
+uniform float uDpr;
+uniform sampler2D uNoise;
+uniform sampler2D uRelief;
+uniform float uFold[9];    // докуда оторван каждый слой, в пикселях от угла; нулевой это сам лист
+uniform vec3 uInk[9];
+uniform vec3 uDots[9];
+uniform vec4 uFlap;        // запас листа за углом, радиус сгиба, сила света по z, помятость
+uniform vec3 uLightDir;
+uniform vec3 uLightCol;
+uniform vec3 uAmb;
+uniform sampler2D uPrint;     // афиша, которую завернули: сквозь изнанку она видна наоборот
+uniform vec4 uFrame;         // её место на экране
+out vec4 o;
+float n1(vec2 p){ return texture(uNoise, p / 256.).r; }
+vec3 relief(vec2 q, float seed){ return texture(uRelief, q / 830. + vec2(seed * .371, seed * .713)).rgb; }
+vec3 lit(vec3 alb, vec3 n, float gloss){
+  float d = max(dot(n, uLightDir), 0.) / max(uLightDir.z, .3);
+  float sp = pow(max(dot(n, normalize(uLightDir + vec3(0., 0., 1.))), 0.), 24.) * gloss;
+  return alb * (uAmb + uLightCol * min(d, 1.8)) + uLightCol * sp;
+}
+void main(){
+  vec2 px = vec2(gl_FragCoord.x, uRes.y * uDpr - gl_FragCoord.y) / uDpr;
+  vec2 c = vec2(uRes.x - px.x, px.y);
+  float a = (c.x + c.y) * .7071, s = (c.x - c.y) * .7071;
+  float R = uFlap.y, fold = uFold[0], far = fold * 2. - a + uFlap.x - abs(s);
+  far = far * .7071 + (n1(px * .03) - .5) * 5. + (n1(px * .4) - .5) * 1.6;
+  vec3 col;
+  float alpha = 1.;
+  if (a > fold - R) {
+    if (far > 0.) {
+      // Изнанка: серая бумага, следы щётки с клеем, на сгибе цилиндр.
+      float u = clamp((fold - a) / R, 0., 1.), lift = smoothstep(R * 5., 0., a - fold);
+      vec2 q = vec2(a - fold, s);
+      vec3 r = relief(q, 2.7);
+      float fib = n1(q * vec2(.9, .28)) * .5 + n1(q * vec2(.2, 1.7) + 9.) * .5;
+      float arc = n1(vec2(length(fract(q / vec2(420., 330.)) - vec2(.5, -.35)) * 62., 3.));
+      float glue = smoothstep(.45, .8, n1(q * .012 + 4.) * .6 + n1(q * .05) * .4);
+      vec3 alb = mix(vec3(.6, .575, .515), vec3(.7, .68, .62), fib);
+      alb *= 1. - .13 * glue * arc;
+      // Каждая точка изнанки знает, какой кусок стены она закрывала: отражаем её через сгиб.
+      vec2 m = c - vec2(.7071) * 2. * (a - fold);
+      vec2 pu = (vec2(uRes.x - m.x, m.y) - uFrame.xy) / uFrame.zw;
+      float col_ = floor(pu.x);
+      vec3 seen = texture(uPrint, vec2(pu.x - col_, clamp(pu.y, 0., 1.)), 1.2).rgb;
+      if (pu.y > 0. && pu.y < 1.) alb *= mix(vec3(1.), seen, .1 + .12 * glue);
+      alb *= .93 + .07 * smoothstep(0., 60., far);
+      alb = mix(vec3(.86, .85, .8), alb, smoothstep(1., 4., far));
+      vec3 n = vec3((r.rg * 2. - 1.) * uFlap.w * .55, 1.);
+      // Полотно не лежит доской: у сгиба оно ещё приподнято и ловит свет.
+      n.xy += vec2(.7071, .7071) * vec2(1., -1.) * (u * 1.5 - lift * .16 + sin(s * .006 + a * .004) * .05);
+      n.z *= sqrt(max(1. - u * u, .02));
+      col = lit(alb, normalize(n), .03 + glue * arc * .16);
+    } else {
+      // Тень завёрнутого листа на настоящей странице.
+      col = vec3(0.);
+      alpha = .5 * smoothstep(-90., 0., far) * smoothstep(-30., 40., a - fold);
+      if (alpha < .003) discard;
+    }
+  } else {
+    float edge = 1e4, ao = 1.;
+    int id = 8;
+    // Слой i виден от своей рваной кромки до сгиба листа выше.
+    for (int i = 1; i < 9; i++) {
+      float e = a - uFold[i], w = 0.;
+      if (abs(e) < 60.) {
+        float k = float(i) * 37.;
+        w = (n1(vec2(s * .016, k)) - .5) * 26. + (n1(vec2(s * .07, k + 9.)) - .5) * 9. + (n1(vec2(s * .4, k + 3.)) - .5) * 3.5;
+      }
+      e += w;
+      if (e > 0.) { id = i - 1; edge = e; break; }
+      ao *= 1. - .55 * exp(e / 9.) - .2 * exp(e / 34.);
+    }
+    float k = float(id);
+    vec3 r = relief(px, k + 1.);
+    float g = clamp(edge / 90., 0., 1.);
+    vec2 cell = mat2(.94, .34, -.34, .94) * px / 7.;
+    float dot_ = length(fract(cell) - .5), size = mix(.44, .05, g);
+    vec3 alb = mix(uInk[id], uDots[id], smoothstep(.07, -.07, dot_ - size) * .9);
+    alb *= .94 + .1 * n1(px * .9);
+    float rim = 2. + 11. * pow(n1(vec2(s * .045, k * 13.)), 3.) + 2. * n1(vec2(s * .6, k));
+    if (edge < rim) {
+      alb = mix(vec3(.92, .9, .84), vec3(.66, .63, .56), n1(px * vec2(1.7, .7)) * .5);
+    }
+    vec3 n = normalize(vec3((r.rg * 2. - 1.) * uFlap.w, 1.) + vec3(.35, -.35, 0.) * smoothstep(26., 0., edge));
+    // Под самым сгибом темно: лист нависает.
+    float over = fold - R - a;
+    ao *= 1. - .62 * exp(-over / 26.) - .2 * exp(-over / 90.);
+    col = lit(alb * ao, n, .05 + r.b * .08);
+  }
+  col = col / (1. + max(col - .82, 0.) * .55);
+  o = vec4(sqrt(max(col, 0.)) * alpha, alpha);
+}
+`;
+
+/** Растягивает кадр меньшей плотности на весь холст. Лёгкая обводка возвращает резкость кромкам. */
+export const SCALE_FRAG = /* glsl */ `${HEAD}
+uniform sampler2D uFrame;
+uniform vec4 uPart;      // доля текстуры под кадром, пиксель холста
+out vec4 o;
+void main(){
+  vec2 uv = gl_FragCoord.xy * uPart.zw * uPart.xy, d = 1. / vec2(textureSize(uFrame, 0)), top = uPart.xy - d;
+  vec3 c = texture(uFrame, min(uv, top)).rgb;
+  vec3 n = texture(uFrame, min(uv + vec2(d.x, 0.), top)).rgb + texture(uFrame, uv - vec2(d.x, 0.)).rgb
+    + texture(uFrame, min(uv + vec2(0., d.y), top)).rgb + texture(uFrame, uv - vec2(0., d.y)).rgb;
+  o = vec4(c + (c - n * .25) * .35, 1.);
 }
 `;

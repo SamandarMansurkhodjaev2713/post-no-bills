@@ -1,70 +1,79 @@
-import gsap from 'gsap';
 import type { Sound } from '../sound.ts';
 import type { LightMode } from '../world/light.ts';
 import type { World } from '../world/world.ts';
-import { fibre, tear } from './torn.ts';
+import { clamp } from '../world/math.ts';
+import { SHEETS } from '../world/journey.ts';
+import { LAYERS, Peel } from './peel.ts';
 
-/** Рвёт полосу по диагонали: белая бумага снаружи, краска чуть глубже. Края в пикселях, иначе у больших полос рваньё крупнее. */
-function rough(li: HTMLElement, i: number): void {
-  const size = li.offsetWidth,
-    a = li.querySelector<HTMLElement>('a'),
-    print = li.querySelector<HTMLElement>('i');
-  if (!a || !print || !size) return;
-  // Метр в этом масштабе равен 520 пикселям: зерно рваного края такое же, как на стене.
-  const metre = 520,
-    // На телефоне полосы узкие, и глубокий вырыв доставал бы до цифр года.
-    deep = matchMedia('(max-aspect-ratio: 1/1)').matches ? 0.8 : 1.5,
-    long = (size * Math.SQRT2) / metre,
-    n = Math.round(long * 130);
-  const cut = (inner: boolean): string => {
-    const pts = ['100% 0'];
-    for (let k = n; k >= 0; k--) {
-      const s = (k / n) * long,
-        d =
-          (tear(s, i * 17 + 2) * deep + (inner ? fibre(s, i * 17 + 2) * (deep * 0.75) : 0)) * metre,
-        at = (k / n) * size,
-        o = d * Math.SQRT1_2;
-      pts.push(`${(at + o).toFixed(1)}px ${(at - o).toFixed(1)}px`);
-    }
-    return `polygon(${pts.join()})`;
-  };
-  a.style.clipPath = cut(false);
-  print.style.clipPath = cut(true);
-}
+/** Краска слоя и краска растра поверх неё, от афиши этого года к самой старой. */
+const INKS = [
+  ['#1b3fce', '#0d1f78'],
+  ['#ffb3c7', '#ff4a3d'],
+  ['#ff7a00', '#ffd400'],
+  ['#ffd400', '#ff9d00'],
+  ['#8fc4e6', '#1b3fce'],
+  ['#007c89', '#004a5c'],
+  ['#c9d400', '#6f9a00'],
+  ['#e9e4d6', '#b9b19c'],
+  ['#141311', '#3a352c'],
+] as const;
+/** Лист спрятан за угол настолько, чтобы и валик сгиба ушёл с экрана. */
+const SHUT = -70;
+const GAP = 6;
 
-/** Меню: угол стены отгибается, и видны все девять лет сразу. */
+/** Меню: стену берут за угол и заворачивают. Под листом все девять лет, на изнанке остальные пункты. */
 export class Layers {
   private readonly box = document.querySelector<HTMLElement>('#layers');
   private readonly opener = document.querySelector<HTMLButtonElement>('.corner');
+  private readonly links = [...document.querySelectorAll<HTMLAnchorElement>('#layers li a')];
+  private readonly spans = this.links.map((a) => a.querySelector('span'));
+  private readonly side = [
+    ...document.querySelectorAll<HTMLElement>('.layers__side, .layers__note'),
+  ];
+  private peel: Peel | null = null;
   private open = false;
+  /** Закрытое меню остаётся в вёрстке, только невидимым: открывать его тогда ничего не стоит. */
+  private shut = true;
+  private rest: number[] = new Array<number>(LAYERS).fill(0);
+  private at: number[] = new Array<number>(LAYERS).fill(SHUT);
+  private readonly speed: number[] = new Array<number>(LAYERS).fill(0);
+  private lifted = -1;
+  private lit: unknown = null;
+  /** Пока лист едет, стена под ним стоит: рисовать обе бумаги сразу незачем. */
+  moving = false;
 
   constructor(
-    world: World,
-    sound: Sound,
+    private readonly world: World,
+    private readonly sound: Sound,
+    private readonly page: () => { base: string; lang: string; frame: HTMLElement },
     private readonly still: boolean,
-    stir: () => void,
+    private readonly stir: () => void,
   ) {
     const { box, opener } = this;
     if (!box || !opener) return;
+    box.classList.add('shut');
     opener.addEventListener('click', () => this.show());
     box.querySelector('.fold')?.addEventListener('click', () => this.hide());
     box.addEventListener('click', (e) => {
       const t = e.target as Element;
       if (t === box || t.closest('a')) this.hide();
     });
-    box.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') this.hide();
-      if (e.key !== 'Tab') return;
-      const f = [...box.querySelectorAll<HTMLElement>('a, button, input:checked')],
-        a = f[0],
-        z = f.at(-1);
-      if (e.shiftKey && document.activeElement === a) {
-        e.preventDefault();
-        z?.focus();
-      } else if (!e.shiftKey && document.activeElement === z) {
-        e.preventDefault();
-        a?.focus();
-      }
+    box.addEventListener('keydown', (e) => this.key(e, box));
+    // Страница под меню не едет. Полосу прокрутки не прячем: от этого перестроилась бы вся вёрстка.
+    for (const n of ['wheel', 'touchmove'] as const)
+      box.addEventListener(n, (e) => e.preventDefault(), { passive: false });
+    this.links.forEach((a, i) => {
+      const lift = (on: boolean) => (): void => {
+        this.lifted = on ? i : -1;
+        if (!this.still) this.moving = true;
+        stir();
+      };
+      a.addEventListener('pointerenter', lift(true));
+      a.addEventListener('pointerleave', lift(false));
+      a.addEventListener('focus', () => {
+        if (a.matches(':focus-visible')) lift(true)();
+      });
+      a.addEventListener('blur', lift(false));
     });
     box.querySelectorAll<HTMLInputElement>('[name="light"]').forEach((i) =>
       i.addEventListener('change', () => {
@@ -72,68 +81,191 @@ export class Layers {
         stir();
       }),
     );
-    const b = box.querySelector<HTMLButtonElement>('.sound');
-    b?.addEventListener('click', () => {
-      void sound.toggle().then((on) => {
-        b.setAttribute('aria-pressed', String(on));
-        b.textContent = (on ? b.dataset.off : b.dataset.on) ?? '';
-      });
+    box.querySelector<HTMLButtonElement>('.sound')?.addEventListener('click', () => {
+      void sound.toggle().then(() => this.relabel());
     });
+    addEventListener('resize', () => {
+      if (!this.open) return;
+      this.measure();
+      this.moving = true;
+    });
+  }
+
+  /** Подпись кнопки звука зависит от состояния, поэтому после смены языка её ставим заново. */
+  relabel(): void {
+    const b = this.box?.querySelector<HTMLButtonElement>('.sound');
+    if (!b) return;
+    b.setAttribute('aria-pressed', String(this.sound.on));
+    b.textContent = (this.sound.on ? b.dataset.off : b.dataset.on) ?? '';
+  }
+
+  /** Второй контекст собираем в простое, до первого нажатия. Не вышло, полосы закрасит страница. */
+  async prepare(): Promise<void> {
+    const canvas = this.box?.querySelector('canvas');
+    if (!canvas || this.peel) return;
+    try {
+      const p = new Peel(canvas, INKS);
+      await p.load(this.page().base, this.world.lamp);
+      this.peel = p;
+      this.box?.classList.add('paper');
+      if (this.box) this.box.hidden = false;
+    } catch (e) {
+      if (import.meta.env.DEV) console.warn(e);
+    }
+  }
+
+  private key(e: KeyboardEvent, box: HTMLElement): void {
+    if (e.key === 'Escape') this.hide();
+    const t = e.target as Element;
+    if (
+      ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key) &&
+      !t.matches('input')
+    )
+      e.preventDefault();
+    if (e.key !== 'Tab') return;
+    const f = [...box.querySelectorAll<HTMLElement>('a, button, input:checked')],
+      a = f[0],
+      z = f.at(-1);
+    if (e.shiftKey && document.activeElement === a) {
+      e.preventDefault();
+      z?.focus();
+    } else if (!e.shiftKey && document.activeElement === z) {
+      e.preventDefault();
+      a?.focus();
+    }
+  }
+
+  /** Раскладку читаем один раз на открытие. */
+  private measure(): void {
+    const { box, peel } = this;
+    if (!box) return;
+    const w = box.clientWidth,
+      h = box.clientHeight;
+    this.rest = this.links.map((a) => a.offsetWidth / Math.SQRT2);
+    const nav = box.querySelector('.layers__side')?.getBoundingClientRect(),
+      c = this.rest[0] ?? 0;
+    if (!peel || !nav) return;
+    // Изнанка обязана накрыть все пункты, поэтому лист берём с запасом за углом стены.
+    const need = (x: number, y: number): number => {
+      const a = (w - x + y) / Math.SQRT2,
+        s = (w - x - y) / Math.SQRT2;
+      return Math.abs(s) - (2 * c - a);
+    };
+    peel.reach = Math.max(
+      20,
+      need(0, nav.top - 24),
+      need(nav.right + 40, h + 20),
+      need(0, h + 20) + 30,
+    );
+    peel.size(w, h);
+    const { base, lang, frame } = this.page(),
+      r = frame.getBoundingClientRect(),
+      size = r.width < r.height ? 'port' : 'land';
+    void peel
+      .show(`${base}posters/${lang}/${size}-s/${SHEETS[this.world.sheet] ?? 'hero'}.webp`, r)
+      .then(() => {
+        this.lit = null;
+        this.stir();
+      });
   }
 
   private show(): void {
     const { box, opener } = this;
     if (!box || !opener || this.open) return;
     this.open = true;
-    box.hidden = false;
+    const here = this.world.sheet;
+    this.links.forEach((a, i) => {
+      if ((i === 0 && here < 5) || here === i + 4) a.setAttribute('aria-current', 'true');
+      else a.removeAttribute('aria-current');
+    });
     opener.setAttribute('aria-expanded', 'true');
-    document.documentElement.style.overflow = 'hidden';
-    const li = box.querySelectorAll('li');
-    li.forEach(rough);
-    gsap.killTweensOf([box, li]);
-    if (this.still) gsap.fromTo(box, { opacity: 0 }, { opacity: 1, duration: 0.18 });
-    else {
-      gsap.fromTo(box, { opacity: 0 }, { opacity: 1, duration: 0.2 });
-      // Бумага сначала держится, потом срывается: верхний слой первым, старые следом.
-      gsap.fromTo(
-        li,
-        { scale: 0, rotate: 7, transformOrigin: '100% 0' },
-        {
-          scale: 1,
-          rotate: 0,
-          duration: 0.62,
-          ease: 'back.out(1.25)',
-          stagger: { each: 0.035, from: 'end' },
-        },
-      );
-      gsap.fromTo(
-        box.querySelectorAll('.layers__side > *'),
-        { opacity: 0, x: -24 },
-        { opacity: 1, x: 0, duration: 0.35, delay: 0.24, stagger: 0.05, ease: 'power2.out' },
-      );
+    if (this.shut) {
+      this.shut = false;
+      box.hidden = false;
+      box.classList.remove('shut');
+      this.measure();
     }
-    box.querySelector<HTMLElement>('li a')?.focus({ preventScroll: true });
+    if (this.still) this.at = [...this.rest];
+    this.sound.snap();
+    this.moving = true;
+    // Первый кадр ставим сразу: иначе пункты мелькнут на готовых местах.
+    this.place();
+    this.links[0]?.focus({ preventScroll: true });
+    this.stir();
   }
 
   private hide(): void {
-    const { box, opener } = this;
-    if (!box || !opener || !this.open) return;
+    if (!this.open) return;
     this.open = false;
-    opener.setAttribute('aria-expanded', 'false');
-    document.documentElement.style.overflow = '';
-    const done = (): void => {
-      box.hidden = true;
-      opener.focus({ preventScroll: true });
-    };
-    if (this.still) done();
-    else {
-      gsap.to(box.querySelectorAll('li'), {
-        scale: 0,
-        duration: 0.3,
-        ease: 'power3.in',
-        stagger: 0.018,
-      });
-      gsap.to(box, { opacity: 0, duration: 0.18, delay: 0.3, onComplete: done });
+    this.lifted = -1;
+    this.opener?.setAttribute('aria-expanded', 'false');
+    this.moving = true;
+    if (this.still) this.at.fill(SHUT);
+    this.opener?.focus({ preventScroll: true });
+    this.stir();
+  }
+
+  /** Шаг пружин. Лист идёт первым, рваные кромки отстают каждая на свой ход, поэтому на полпути можно передумать. */
+  frame(dt: number): boolean {
+    const { box, at, speed, rest } = this;
+    if (!box || this.shut) return false;
+    if (this.moving) {
+      const steps = Math.max(1, Math.ceil(dt / 0.006)),
+        h = dt / steps;
+      let busy = false;
+      for (let i = 0; i < LAYERS; i++) {
+        const stiff = this.open ? 118 - i * 6 : 210,
+          damp = 2 * Math.sqrt(stiff) * (this.open ? 0.78 : 1);
+        const up = this.lifted;
+        // Полоса под указателем раздвигает соседей.
+        const wide = up < 0 ? 0 : i === up ? 13 : i === up + 1 ? -13 : 0;
+        const goal = this.open ? (rest[i] ?? 0) + wide : SHUT - i * GAP;
+        for (let k = 0; k < steps; k++) {
+          const v = speed[i] ?? 0,
+            x = at[i] ?? 0;
+          const next = v + ((goal - x) * stiff - v * damp) * h;
+          speed[i] = next;
+          at[i] = x + next * h;
+        }
+        if (i > 0) at[i] = Math.min(at[i] ?? 0, (at[i - 1] ?? 0) - GAP);
+        if (Math.abs(goal - (at[i] ?? 0)) > 0.4 || Math.abs(speed[i] ?? 0) > 4) busy = true;
+      }
+      this.sound.rip(busy ? Math.abs(speed[0] ?? 0) / 1400 : 0);
+      this.moving = busy;
+      this.place();
+      if (!busy && !this.open) {
+        this.shut = true;
+        box.classList.add('shut');
+      }
+      this.lit = null;
     }
+    if (this.peel && this.lit !== this.world.lamp && !this.shut) {
+      this.lit = this.world.lamp;
+      this.peel.draw(at, this.world.lamp);
+    }
+    return this.moving;
+  }
+
+  /** Подписи едут вместе со своей бумагой. */
+  private place(): void {
+    const { at, rest } = this,
+      last = LAYERS - 1;
+    this.spans.forEach((s, i) => {
+      if (!s) return;
+      const mid = (l: readonly number[]): number =>
+        ((l[i] ?? 0) + (i < last ? (l[i + 1] ?? 0) : 0)) / 2;
+      const d = (mid(at) - mid(rest)) / Math.SQRT2,
+        band = (at[i] ?? 0) - (at[i + 1] ?? 0),
+        full = (rest[i] ?? 1) - (rest[i + 1] ?? 0);
+      s.style.translate = `${(-d).toFixed(1)}px ${d.toFixed(1)}px`;
+      // В узкую щель год не помещается, поэтому он проявляется вместе с полосой.
+      s.style.opacity = clamp((band / full - 0.45) * 2.5).toFixed(2);
+    });
+    const full = rest[0] ?? 1,
+      // Изнанка едет вдвое быстрее сгиба, и всё, что на ней напечатано, вместе с ней.
+      go = ((at[0] ?? 0) - full) * Math.SQRT2;
+    this.side.forEach((e) => {
+      e.style.translate = `${(-go).toFixed(1)}px ${go.toFixed(1)}px`;
+    });
   }
 }

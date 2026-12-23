@@ -41,7 +41,7 @@ ${
 e.classList.add('js');var still=w.matchMedia('(prefers-reduced-motion: reduce)').matches;if(still)e.classList.add('still');
 ${
   kind === 'home'
-    ? `if(w.WebGL2RenderingContext&&!q.has('nogl')){e.classList.add('gl');if(!still&&!location.hash&&!q.has('nointro')&&!g('sessionStorage','pnb:intro'))e.classList.add('first')}`
+    ? `if(w.WebGL2RenderingContext&&!q.has('nogl')){e.classList.add('gl');if(!still&&!location.hash&&!q.has('nointro'))e.classList.add(g('sessionStorage','pnb:intro')?'back':'first')}`
     : ''
 }})(document,window)`;
 
@@ -130,6 +130,7 @@ ${langLink('home', T)}
 </header>
 <div class="stage" aria-hidden="true"><div class="frame">${picture('hero', T, true)}</div><div class="frame frame--old">${picture('bare', T, true)}</div><canvas></canvas></div>
 <div class="over" role="region" aria-label="${esc(T.nav.wall)}">
+<i class="edge" aria-hidden="true"></i><i class="edge edge--r" aria-hidden="true"></i>
 <button type="button" class="grip"><span class="grip__hint" data-touch="${esc(T.hero.hintTouch)}">${T.hero.hint}</span><span class="vh">${T.tear.strip}</span></button>
 <div class="tabs" role="group" aria-label="${esc(T.tickets.group)}">${stubs}</div>
 <button type="button" class="again" hidden>${T.tear.repaste}</button>
@@ -150,8 +151,10 @@ ${leaf('notes', 15, 'know', `<h2>${T.notes.title}</h2>${T.notes.items.map((n) =>
 </main>
 <footer class="foot"><div class="foot__in"><p class="foot__big">${nb(T.end.crew)}</p><p><a href="mailto:${T.end.mail}">${T.end.mail}</a></p><p><button type="button" class="line sweep" data-done="${esc(T.end.swept)}">${T.end.sweep}</button></p><p>${nb(T.end.demo)}</p><a class="stub" href="tickets/"><span>${T.nav.tickets}</span></a></div></footer>
 <div class="layers" id="layers" role="dialog" aria-modal="true" aria-label="${esc(T.nav.menu)}" hidden>
-<ul>${years.map((y, i) => `<li style="--i:${i};--c:${palette[i] ?? '#fff'}" class="${[0, 5, 8].includes(i) ? 'dark' : ''}"><a href="#${i ? `y${y}` : 'poster'}"><i aria-hidden="true"></i><span>${y}</span></a></li>`).join('')}</ul>
-<div class="layers__side"><nav aria-label="${esc(T.nav.menu)}">${links.map(([h, t]) => `<a href="${h}">${t}</a>`).join('')}</nav>
+<canvas aria-hidden="true"></canvas>
+<ul>${years.map((y, i) => `<li style="--i:${i};--c:${palette[i] ?? '#fff'}" class="${[0, 5, 8].includes(i) ? 'dark' : ''}"><a href="#${i ? `y${y}` : 'poster'}"><span>${y}</span></a></li>`).join('')}</ul>
+<p class="layers__note" aria-hidden="true">${T.nav.back}</p>
+<div class="layers__side"><nav aria-label="${esc(T.nav.menu)}">${links.map(([h, t]) => `<a href="${h}"><span>${t}</span></a>`).join('')}</nav>
 <fieldset class="lamp"><legend>${T.light.label}</legend>${(['now', 'day', 'dusk', 'night'] as const).map((m) => `<label><input type="radio" name="light" value="${m}"${m === 'now' ? ' checked' : ''}><span>${T.light[m]}</span></label>`).join('')}</fieldset>
 <button type="button" class="line sound" aria-pressed="false" data-on="${esc(T.nav.soundOn)}" data-off="${esc(T.nav.soundOff)}">${T.nav.soundOn}</button>
 <button type="button" class="line fold">${T.nav.close}</button></div>

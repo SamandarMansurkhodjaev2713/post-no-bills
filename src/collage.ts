@@ -21,9 +21,12 @@ function picture(url: string): Promise<HTMLImageElement> {
   if (!p) {
     p = new Promise((ok, no) => {
       const i = new Image();
-      i.onload = () => ok(i);
-      i.onerror = () => no(new Error(url));
       i.src = url;
+      // Распаковываем заранее: иначе это случилось бы посреди кадра, при первом рисовании.
+      i.decode().then(
+        () => ok(i),
+        () => no(new Error(url)),
+      );
     });
     pictures.set(url, p);
   }
@@ -111,9 +114,11 @@ export async function drawTicket(
   g.beginPath();
   g.rect(0, 0, area, H);
   g.clip();
-  use.forEach((s, n) => {
+  for (const [n, s] of use.entries()) {
     const im = images[n];
-    if (!im) return;
+    if (!im) continue;
+    // По клочку за кадр: стена в это время может двигаться.
+    if (n) await new Promise((r) => requestAnimationFrame(r));
     const top = n >= under.length,
       i = top ? n - under.length : n,
       [cols, rows] = grid(top ? mine.length : under.length);
@@ -162,7 +167,7 @@ export async function drawTicket(
       g.drawImage(paper, (x0 + x1) / 2 - 0.6, (y0 + y1) / 2 - 0.6, 1.2, 1.2);
     }
     g.restore();
-  });
+  }
   g.restore();
   // Корешок с перфорацией.
   g.fillStyle = '#f1ede2';

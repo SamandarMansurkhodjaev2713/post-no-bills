@@ -45,6 +45,7 @@ export interface Content {
     | 'practical'
     | 'menu'
     | 'close'
+    | 'back'
     | 'home'
     | 'wall'
     | 'otherLang'
