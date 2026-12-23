@@ -1,3 +1,4 @@
+import { breath } from '../breath.ts';
 import { STUBS, STUB_TOP, TICKET_RATIO, TICKET_SPOT } from '../content/geometry.ts';
 import {
   arrayTexture,
@@ -211,8 +212,12 @@ export class World {
       }),
     );
     if (!relief || !ply || !pave) return;
+    // По одной за кадр: на слабом телефоне каждая это десяток миллисекунд.
+    await breath();
     this.relief = tileTexture(this.gl, relief);
+    await breath();
     this.ply = tileTexture(this.gl, ply);
+    await breath();
     this.pave = tileTexture(this.gl, pave);
     for (const b of [relief, ply, pave]) b.close();
     this.dirty = true;
@@ -759,6 +764,10 @@ export class World {
     this.dirty = true;
   }
 
+  rehearse(): void {
+    if (!this.saved.length) this.holes?.rehearse();
+  }
+
   /** Возвращает true, пока сцене есть что двигать. */
   frame(dt: number): boolean {
     if (!this.layout) return false;
@@ -769,8 +778,7 @@ export class World {
       this.lightTimer = 0;
       this.relight();
     }
-    const filling = this.posters.step(dt),
-      cutting = this.holes?.step() ?? false;
+    const cutting = this.holes?.step() ?? false;
     const from = this.stage;
     if (still) {
       const to = Math.round(this.goal - 0.2);
@@ -788,6 +796,8 @@ export class World {
     const moving = Math.abs(this.stage - from) > 1e-5 || this.cross.t < 1;
     this.stepHover(dt);
     this.stepRip(dt);
+    // Сначала рука, потом сеть: если в этом кадре резали дыру, афиша подождёт следующего.
+    const filling = this.posters.step(dt, this.holes?.yields() ?? true);
     let flying = false;
     for (const s of [...this.scraps, ...this.stubScraps.map((q) => q.s)]) {
       const was = s.rest;

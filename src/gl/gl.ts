@@ -160,9 +160,16 @@ export function tileTexture(gl: WebGL2RenderingContext, src: TexImageSource): We
   return t;
 }
 
+const GRAIN = 256;
+let grain: Uint8Array | null = null;
+/** Шум один на стену и на меню: считаем его один раз. */
 export function noiseTexture(gl: WebGL2RenderingContext, random: () => number): WebGLTexture {
-  const n = 256;
-  const d = new Uint8Array(n * n * 4).map(() => random() * 255);
+  const n = GRAIN;
+  if (!grain) {
+    grain = new Uint8Array(n * n * 4);
+    for (let i = 0; i < grain.length; i++) grain[i] = random() * 255;
+  }
+  const d = grain;
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);

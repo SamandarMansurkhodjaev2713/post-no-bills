@@ -1,3 +1,4 @@
+import { breath } from './breath.ts';
 import { drawTicket, scrollScraps } from './collage.ts';
 import type { Lang } from './content/types.ts';
 import { load, save, saveLang, seen } from './store.ts';
@@ -45,9 +46,6 @@ function stageNow(): number {
     ? i + Math.min(0.9999, Math.max(0, (y - t.top) / t.h)) * (i === tops.length - 1 ? 0 : 1)
     : 0;
 }
-
-/** Отдаём поток браузеру: он успеет нарисовать кадр и ответить на нажатие. */
-const breath = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 async function start(): Promise<void> {
   const [{ World: Scene }, { measure }, { Sound }] = await Promise.all([
@@ -128,6 +126,7 @@ async function start(): Promise<void> {
   }
 
   await world.start();
+  await breath();
   let shapeNow = '';
   const arrange = (): void => {
     const l = measure(frame.getBoundingClientRect(), stage.clientWidth, stage.clientHeight);
@@ -287,6 +286,8 @@ async function start(): Promise<void> {
   // Всё тяжёлое делаем сейчас, пока на экране неподвижная картинка: щётка, меню, шейдеры.
   if (intro) await world.loadBrush().catch(() => undefined);
   await layers.prepare();
+  await breath();
+  world.rehearse();
   await breath();
   world.warm();
   root.classList.add('live');

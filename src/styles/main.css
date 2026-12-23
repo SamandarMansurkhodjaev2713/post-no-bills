@@ -1598,7 +1598,7 @@ summary {
   }
   .grip__hint {
     /* Висит на голой доске прямо над тем краем, за который надо тянуть. */
-    right: 6px;
+    right: 62px;
     top: -36px;
     padding: 6px 10px;
     font-size: 22px;

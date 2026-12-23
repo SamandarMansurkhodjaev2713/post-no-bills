@@ -68,7 +68,10 @@ export class Layers {
         if (!this.still) this.moving = true;
         stir();
       };
-      a.addEventListener('pointerenter', lift(true));
+      // Палец нажимает, а не висит над полосой: раздвигать ему нечего.
+      a.addEventListener('pointerenter', (e) => {
+        if (e.pointerType !== 'touch') lift(true)();
+      });
       a.addEventListener('pointerleave', lift(false));
       a.addEventListener('focus', () => {
         if (a.matches(':focus-visible')) lift(true)();

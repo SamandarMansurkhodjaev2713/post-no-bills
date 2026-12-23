@@ -3,14 +3,17 @@ import { press, type Order, type Print } from './press.ts';
 
 /** Очередь к фоновому потоку. Потока нет или он упал: печатаем сами, медленнее, но печатаем. */
 let worker: Worker | null = null;
+let broken = false;
 let count = 0;
 const waiting = new Map<number, (v: unknown) => void>();
 
 function thread(): Worker | null {
-  if (worker || typeof OffscreenCanvas === 'undefined') return worker;
+  if (broken || typeof OffscreenCanvas === 'undefined') return null;
+  if (worker) return worker;
   try {
     worker = new Worker(new URL('./press.worker.ts', import.meta.url), { type: 'module' });
   } catch {
+    broken = true;
     return null;
   }
   worker.addEventListener('message', (e: MessageEvent<{ id: number; value: unknown }>) => {
@@ -18,6 +21,7 @@ function thread(): Worker | null {
     waiting.delete(e.data.id);
   });
   worker.addEventListener('error', () => {
+    broken = true;
     for (const f of waiting.values()) f(null);
     waiting.clear();
   });

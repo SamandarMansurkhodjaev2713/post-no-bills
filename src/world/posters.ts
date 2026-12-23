@@ -168,8 +168,8 @@ export class Posters {
     this.next = -1;
   }
 
-  /** Шаг кадра: проявление и порция заливки. true, пока есть чем заняться. */
-  step(dt: number): boolean {
+  /** Шаг кадра: проявление и порция заливки, если этот кадр ей отдали. true, пока есть чем заняться. */
+  step(dt: number, pour: boolean): boolean {
     let busy = false;
     for (let i = 0; i < this.sharp.length; i++) {
       const k = this.slot[i] ?? -1,
@@ -180,7 +180,7 @@ export class Posters {
       busy = true;
     }
     const t0 = performance.now();
-    while (this.queue[0] && performance.now() - t0 < BUDGET)
+    while (pour && this.queue[0] && performance.now() - t0 < BUDGET)
       if (!this.advance(this.queue[0])) break;
     return busy || this.queue.length > 0;
   }

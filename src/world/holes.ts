@@ -31,6 +31,9 @@ export class Holes {
   private slot = 0;
   /** Листы, на которых уже есть хоть одна дыра. */
   private readonly touched = new Set<number>();
+  /** Сколько миллисекунд ушло на вырез в этом кадре и сколько кадров подряд заливка ему уступала. */
+  private spent = 0;
+  private waited = 0;
   /** Отрезки, которые дорежем в следующих кадрах. */
   private readonly later: { sheet: number; a: StrokePoint; b: StrokePoint; above: number[] }[] = [];
 
@@ -80,6 +83,7 @@ export class Holes {
     const d = this.data[sheet];
     if (!d) return;
     this.touched.add(sheet);
+    const began = performance.now();
     const over = above.map((s) => this.data[s]).filter((o) => o !== undefined);
     const px = this.w / (this.hw * 2),
       py = this.h / 2,
@@ -118,6 +122,7 @@ export class Holes {
       }
     }
     if (send) this.upload(sheet, d, x0, y0, x1 - x0, y1 - y0);
+    this.spent += performance.now() - began;
   }
 
   cutAll(sheet: number, pts: readonly StrokePoint[], above: readonly number[]): void {
@@ -150,6 +155,28 @@ export class Holes {
       this.cut(q.sheet, q.a, q.b, { above: q.above });
     } while (performance.now() < until);
     return this.later.length > 0;
+  }
+
+  /** Черновой вырез, пока стена ещё неподвижна: к первому касанию этот код уже скомпилирован браузером. */
+  rehearse(): void {
+    const mine = this.data[0];
+    this.data[0] = new Uint8Array(this.w * this.h);
+    for (let i = 0; i < 2; i++)
+      this.cut(0, [0, 0.8 - i * 0.2, 0.2], [0.02, 0.6 - i * 0.2, 0.22], {
+        above: [1],
+        fold: { x: 0.02, y: 0.6 - i * 0.2, T: [0, -1] },
+        send: false,
+      });
+    if (mine) this.data[0] = mine;
+    this.touched.delete(0);
+  }
+
+  /** Вырез и заливка новой афиши в один кадр не ходят. Но дольше восьми кадров заливка не ждёт. */
+  yields(): boolean {
+    const free = this.spent < 0.7 || ++this.waited > 8;
+    if (free) this.waited = 0;
+    this.spent = 0;
+    return free;
   }
 
   /** Метры внутрь дыры, минус значит, что бумага на месте. */
