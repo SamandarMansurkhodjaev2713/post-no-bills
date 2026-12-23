@@ -6,17 +6,17 @@
 
 Все под SIL Open Font License 1.1. Полные тексты лицензий в `licences/`. Файлы сокращены до нужных знаков.
 
-| Где | Шрифты |
-| --- | --- |
+| Где                    | Шрифты                                                                   |
+| ---------------------- | ------------------------------------------------------------------------ |
 | Интерфейс и афиша 2027 | League Gothic, Sofia Sans Extra Condensed, Schibsted Grotesk, Sofia Sans |
-| 2026 | Archivo, Golos Text |
-| 2025 | Martian Mono |
-| 2024 | Anybody, Unbounded |
-| 2023 | Chango, Seymour One |
-| 2022 | Departure Mono |
-| 2021 | Young Serif, Literata |
-| 2020 | Courier Prime, PT Mono |
-| 2019 и трафарет | Big Shoulders Stencil |
+| 2026                   | Archivo, Golos Text                                                      |
+| 2025                   | Martian Mono                                                             |
+| 2024                   | Anybody, Unbounded                                                       |
+| 2023                   | Chango, Seymour One                                                      |
+| 2022                   | Departure Mono                                                           |
+| 2021                   | Young Serif, Literata                                                    |
+| 2020                   | Courier Prime, PT Mono                                                   |
+| 2019 и трафарет        | Big Shoulders Stencil                                                    |
 
 ## Картинки, модели, звук
 
