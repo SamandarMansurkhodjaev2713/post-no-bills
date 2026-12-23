@@ -170,7 +170,10 @@ async function start(): Promise<void> {
     const busy = world.frame(dt);
     root.classList.toggle('calm', world.calm && world.sheet < 13 && !paste);
     // Подсказка нужна дважды: на первой афише и когда программа кончилась и пошли прошлые годы.
-    root.classList.toggle('hint', world.sheet === 0 || (world.sheet === 5 && !portrait()));
+    root.classList.toggle(
+      'hint',
+      !root.classList.contains('torn') && (world.sheet === 0 || (world.sheet === 5 && !portrait())),
+    );
     root.classList.toggle('at-tickets', world.calm && world.sheet === 13);
     root.classList.toggle('at-end', world.sheet === 16);
     if (world.sheet >= 14 && !wantTicket) {

@@ -1330,3 +1330,11 @@ summary {
     mask: none;
   }
 }
+/* На низком телефоне шапка вплотную к афише, и ярлыку остаётся полоска под ней. */
+@media (max-aspect-ratio: 1/1) and (max-height: 760px) {
+  .grip__hint {
+    top: calc(333.3% + 1px);
+    padding: 4px 8px;
+    font-size: 18px;
+  }
+}
