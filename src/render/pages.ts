@@ -124,7 +124,7 @@ function home(T: Content): string {
   return `<!doctype html><html lang="${T.lang}" data-root="${r}">${head('home', T, T.meta.homeTitle, T.meta.homeDescription)}<body class="home">
 <header class="bar"><a class="skip" href="${r}${T.lang === 'ru' ? 'ru/' : ''}tickets/">${T.nav.skip}</a>
 <a class="mark" href="#poster" aria-label="PNB, ${esc(T.nav.home)}">PNB</a>
-<nav aria-label="${esc(T.nav.label)}"><a href="#thu">${T.nav.programme}</a><a href="#y2026">${T.nav.years}</a><a href="#map">${T.nav.practical}</a></nav>
+<nav aria-label="${esc(T.nav.label)}"><a href="#thu" style="--r:-.7deg;--at:0 0">${T.nav.programme}</a><a href="#y2026" style="--r:.5deg;--at:80px 150px">${T.nav.years}</a><a href="#map" style="--r:-.3deg;--at:190px 60px">${T.nav.practical}</a></nav>
 ${langLink('home', T)}
 <button type="button" class="corner" data-menu aria-expanded="false" aria-controls="layers"><span class="corner__fan" aria-hidden="true"><i></i><i></i><i></i></span><span class="corner__txt">${T.nav.menu}</span></button>
 </header>

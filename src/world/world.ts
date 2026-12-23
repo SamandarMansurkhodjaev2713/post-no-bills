@@ -16,6 +16,7 @@ import {
   PAPER_FRAG,
   PAPER_VERT,
   QUAD_VERT,
+  RAGS_FRAG,
   SCALE_FRAG,
   SPRITE_FRAG,
   SPRITE_VERT,
@@ -85,7 +86,10 @@ const GUST = 0.24;
 
 export class World {
   private readonly gl: WebGL2RenderingContext;
-  private readonly programs: Record<'wall' | 'left' | 'paper' | 'sprite' | 'scale', Program>;
+  private readonly programs: Record<
+    'wall' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
+    Program
+  >;
   private readonly quad: Grid;
   private readonly fine: Grid;
   private readonly coarse: Grid;
@@ -96,6 +100,10 @@ export class World {
   private brush: WebGLTexture | null = null;
   private ticket: WebGLTexture;
   private readonly posters: Posters;
+  private rags: WebGLTexture | null = null;
+  private ragsSize: [number, number] = [1, 1];
+  /** Какие листы сняты на карте клочьев. */
+  private ragsFor = '';
   private near = -1;
   private left: WebGLTexture | null = null;
   private holes: Holes | null = null;
@@ -111,7 +119,7 @@ export class World {
   private sharp = 1;
   private density = 1;
   private quiet = 0;
-  private soft: SoftFrame | null = null;
+  private film: Film | null = null;
 
   private goal = 0;
   private stage = 0;
@@ -152,7 +160,9 @@ export class World {
     private readonly o: WorldOptions,
   ) {
     const gl = canvas.getContext('webgl2', {
-      antialias: true,
+      // Сглаживание и глубина живут в своём буфере кадра, второй раз холсту они не нужны.
+      antialias: false,
+      depth: false,
       alpha: false,
       powerPreference: 'high-performance',
       // Процессор рисует эту стену по полсекунды на кадр. Лучше сразу отдать афиши картинками.
@@ -164,6 +174,7 @@ export class World {
     this.programs = {
       wall: new Program(gl, QUAD_VERT, WALL_FRAG),
       left: new Program(gl, QUAD_VERT, LEFT_FRAG),
+      rags: new Program(gl, QUAD_VERT, RAGS_FRAG),
       paper: new Program(gl, PAPER_VERT, PAPER_FRAG),
       sprite: new Program(gl, SPRITE_VERT, SPRITE_FRAG),
       scale: new Program(gl, QUAD_VERT, SCALE_FRAG),
@@ -218,8 +229,8 @@ export class World {
     this.layout = l;
     this.canvas.width = Math.round(l.vw * this.dpr);
     this.canvas.height = Math.round(l.vh * this.dpr);
-    this.soft?.dispose();
-    this.soft = null;
+    this.film?.dispose();
+    this.film = new Film(gl, this.canvas.width, this.canvas.height);
     this.shadowSize = [Math.max(2, Math.round(l.vw / 2.2)), Math.max(2, Math.round(l.vh / 2.2))];
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
     gl.texImage2D(
@@ -238,6 +249,14 @@ export class World {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.shadowTex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(this.rags);
+    this.ragsSize = [Math.ceil(l.vw / 6), Math.ceil(l.vh / 6)];
+    this.ragsFor = '';
+    this.rags = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.rags);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, ...this.ragsSize);
+    for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+      gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
     const format = l.portrait ? 'port' : 'land';
     if (format !== this.format) this.setFormat(format, l);
     this.relight();
@@ -266,6 +285,7 @@ export class World {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.noise);
     p.setAll({ uNoise: 0, uHalf: [l.hw, 1], uSize: [w, h] });
+    this.ragsFor = '';
     for (let i = 0; i < BARE; i++) {
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.left, 0, i);
       p.set('uLayer', i);
@@ -346,12 +366,13 @@ export class World {
     this.dirty = true;
   }
 
-  setTicket(src: HTMLCanvasElement | null): void {
-    this.hasTicket = src !== null;
-    if (src) {
-      this.gl.deleteTexture(this.ticket);
-      this.ticket = tileTexture(this.gl, src);
-    }
+  setTicket(src: HTMLCanvasElement | { w: number; h: number; data: Uint8Array }): void {
+    this.hasTicket = true;
+    this.gl.deleteTexture(this.ticket);
+    this.ticket =
+      'data' in src
+        ? tileTexture(this.gl, new ImageData(new Uint8ClampedArray(src.data), src.w, src.h))
+        : tileTexture(this.gl, src);
     this.dirty = true;
   }
 
@@ -894,7 +915,7 @@ export class World {
 
   /** Кадры не успевают: в движении рисуем чуть мягче. Шаг мелкий, его не видно. */
   soften(): void {
-    this.sharp = Math.max(0.6, this.sharp * 0.88);
+    this.sharp = Math.max(0.66, this.sharp * 0.9);
   }
 
   private common(): Record<string, Uniform> {
@@ -933,8 +954,8 @@ export class World {
   }
 
   private draw(): void {
-    const { gl, layout: l, holes } = this;
-    if (!l || !holes) return;
+    const { gl, layout: l, holes, film } = this;
+    if (!l || !holes || !film) return;
     const cur = this.sheet,
       t = this.o.still ? 0 : this.tearT();
     const intro = this.paste,
@@ -1023,6 +1044,14 @@ export class World {
       for (const s of this.scraps) if (!(pass === 1 && s.rest)) this.paperScrap(pass, s);
     };
 
+    const { rowSheet: sheet, rowJit: jit } = this;
+    rows.forEach((r, i) => {
+      sheet.set(r, i * 2);
+      jit.set(jitterOf(r[0]), i * 4);
+    });
+    this.mapRags(common, rows);
+    paper.use();
+
     // 1. Тени бумаги на стене.
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
     gl.viewport(0, 0, ...this.shadowSize);
@@ -1041,12 +1070,11 @@ export class World {
     // 2. Стена и тротуар.
     const { width: cw, height: ch } = this.canvas,
       scale = this.density,
-      soft = scale < 1 ? (this.soft ??= new SoftFrame(gl, cw, ch)) : null,
       fw = Math.round(cw * scale),
       fh = Math.round(ch * scale);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, soft?.target ?? null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, film.target);
     gl.viewport(0, 0, fw, fh);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const wall = this.programs.wall;
     wall.use();
     wall.setAll(common);
@@ -1055,17 +1083,15 @@ export class World {
     this.bind(6, gl.TEXTURE_2D, this.pave);
     this.bind(7, gl.TEXTURE_2D, this.shadowTex);
     this.bind(8, gl.TEXTURE_2D, this.ticket);
-    const { rowSheet: sheet, rowJit: jit } = this;
-    rows.forEach((r, i) => {
-      sheet.set(r, i * 2);
-      jit.set(jitterOf(r[0]), i * 4);
-    });
+    this.bind(12, gl.TEXTURE_2D, this.rags);
     const spot = l.portrait ? TICKET_SPOT.port : TICKET_SPOT.land,
       tw = spot.w * l.hw;
     const h = this.hover,
       x = this.cross;
     wall.setAll({
       uDpr: this.dpr * scale,
+      uLod: this.posters.lod(l.ppm * 2 * this.dpr * scale),
+      uRags: 12,
       uCount: rows.length,
       uSheet: sheet,
       uJit: jit,
@@ -1117,13 +1143,34 @@ export class World {
     }
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    if (!soft) return;
-    soft.resolve(fw, fh);
+    film.resolve(fw, fh);
     gl.viewport(0, 0, cw, ch);
-    this.bind(11, gl.TEXTURE_2D, soft.texture);
+    this.bind(11, gl.TEXTURE_2D, film.texture);
     const p = this.programs.scale;
     p.use();
     p.setAll({ uFrame: 11, uPart: [fw / cw, fh / ch, 1 / cw, 1 / ch] });
+    this.quad.draw();
+  }
+
+  private mapRags(common: Record<string, Uniform>, rows: readonly [number, number][]): void {
+    const key = rows.map((r) => (r[1] === 1 ? r[0] : '')).join();
+    if (key === this.ragsFor) return;
+    this.ragsFor = key;
+    const { gl } = this,
+      p = this.programs.rags;
+    p.use();
+    p.setAll(common);
+    p.setAll({
+      uCount: rows.length,
+      uSheet: this.rowSheet,
+      uJit: this.rowJit,
+      uSize: this.ragsSize,
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.scratch);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.rags, 0);
+    gl.viewport(0, 0, ...this.ragsSize);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
     this.quad.draw();
   }
 
@@ -1325,8 +1372,11 @@ const round = (p: StrokePoint): StrokePoint => [
 
 const ease = (t: number): number => t * t * (3 - 2 * t) * 0.5 + t * 0.5;
 
-/** Кадр меньшей плотности. Память выделяется один раз, меняется только занятая часть. */
-class SoftFrame {
+/**
+ * Кадр сцены. Буфер один на всё время и не меняет размера: плотность это только доля, куда рисуем.
+ * Поэтому смягчение в движении ничего не выделяет и не собирает шейдеры заново.
+ */
+class Film {
   readonly target: WebGLFramebuffer;
   readonly texture: WebGLTexture;
   private readonly flat: WebGLFramebuffer;
@@ -1348,6 +1398,7 @@ class SoftFrame {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.flat);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
+    const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) as number);
     this.buffers = (
       [
         [gl.RGBA8, gl.COLOR_ATTACHMENT0],
@@ -1356,7 +1407,7 @@ class SoftFrame {
     ).map(([format, at]) => {
       const b = gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, b);
-      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, format, w, h);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
       gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, b);
       return b;
     });
@@ -1367,6 +1418,8 @@ class SoftFrame {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.target);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.flat);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    // Дальше эти точки не нужны: видеокарта телефона не станет выгружать их из своей памяти.
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 

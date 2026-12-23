@@ -15,24 +15,40 @@ interface Source {
   portrait: boolean;
 }
 
-const pictures = new Map<string, Promise<HTMLImageElement>>();
-function picture(url: string): Promise<HTMLImageElement> {
+export interface TicketJob {
+  w: number;
+  h: number;
+  src: Source;
+  scraps: readonly ScrapData[];
+  title: string;
+}
+
+/** Тот же код рисует и на странице, и в фоновом потоке, где нет ни документа, ни картинок. */
+const inPage = typeof document !== 'undefined';
+const pictures = new Map<string, Promise<ImageBitmap>>();
+function picture(url: string): Promise<ImageBitmap> {
   let p = pictures.get(url);
   if (!p) {
-    p = new Promise((ok, no) => {
-      const i = new Image();
-      i.src = url;
-      // Распаковываем заранее: иначе это случилось бы посреди кадра, при первом рисовании.
-      i.decode().then(
-        () => ok(i),
-        () => no(new Error(url)),
-      );
+    p = fetch(url).then(async (r) => {
+      if (!r.ok) throw new Error(url);
+      return createImageBitmap(await r.blob());
     });
     pictures.set(url, p);
   }
   return p;
 }
-const poster = (s: Source, sheet: number): Promise<HTMLImageElement> =>
+async function font(base: string, letters: string): Promise<void> {
+  if (inPage) {
+    await document.fonts.load('40px League', letters);
+    return;
+  }
+  const own = (globalThis as unknown as { fonts: FontFaceSet }).fonts;
+  if ([...own].some((f) => f.family === 'League')) return;
+  const f = new FontFace('League', `url(${base}fonts/league.woff2)`);
+  own.add(f);
+  await f.load();
+}
+const poster = (s: Source, sheet: number): Promise<ImageBitmap> =>
   picture(
     `${s.base}posters/${s.lang}/${s.portrait ? 'port' : 'land'}-s/${SHEETS[sheet] ?? 'hero'}.webp`,
   );
@@ -84,13 +100,14 @@ const path = (pts: readonly Pt[]): Path2D => {
 
 /** Билет: обрывки, внахлёст приклеенные на корешок, и чёрный штамп с данными. */
 export async function drawTicket(
-  canvas: HTMLCanvasElement,
+  canvas: HTMLCanvasElement | OffscreenCanvas,
   src: Source,
   scraps: readonly ScrapData[],
   text: TicketText | null,
   title: string,
 ): Promise<void> {
-  const g = canvas.getContext('2d');
+  const g = canvas.getContext('2d') as
+    CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!g) return;
   const { width: W, height: H } = canvas,
     mine = scraps.slice(-9),
@@ -99,7 +116,7 @@ export async function drawTicket(
     use = [...under, ...mine];
   const images = await Promise.all(use.map((s) => poster(src, s.sheet).catch(() => null)));
   const paper = await picture(`${src.base}tex/paper.webp`).catch(() => null);
-  await document.fonts.load('40px League', title + (text?.name ?? ''));
+  await font(src.base, title + (text?.name ?? '')).catch(() => undefined);
   g.setTransform(1, 0, 0, 1, 0, 0);
   g.fillStyle = '#e4dcc8';
   g.fillRect(0, 0, W, H);
@@ -117,8 +134,8 @@ export async function drawTicket(
   for (const [n, s] of use.entries()) {
     const im = images[n];
     if (!im) continue;
-    // По клочку за кадр: стена в это время может двигаться.
-    if (n) await new Promise((r) => requestAnimationFrame(r));
+    // По клочку за кадр: страница в это время может двигаться.
+    if (n && inPage) await new Promise((r) => requestAnimationFrame(r));
     const top = n >= under.length,
       i = top ? n - under.length : n,
       [cols, rows] = grid(top ? mine.length : under.length);

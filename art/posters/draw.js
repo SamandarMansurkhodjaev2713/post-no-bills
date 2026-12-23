@@ -46,6 +46,10 @@
     return c;
   })();
 
+  /** Места мелких строк в текущем прогоне: x, y, ширина, высота. */
+  const small = [];
+  const guard = (x, base, w, size) => { if (size < 90) small.push([x - 6, base - size * 0.95, w + 12, size * 1.22]); };
+
   class Print {
     constructor(W, H, paper) {
       this.W = W;
@@ -60,15 +64,22 @@
       const l = mk(this.W, this.H), g = l.getContext('2d');
       g.fillStyle = g.strokeStyle = '#000';
       g.lineJoin = 'round';
+      small.length = 0;
       draw(g);
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.filter = 'none';
       g.globalCompositeOperation = 'destination-out';
-      g.globalAlpha = wear;
       g.fillStyle = g.createPattern(speckle, 'repeat');
       const o = ++this.runs * 173;
+      // Мелкие строки печатник бережёт: крупные брызги съели бы у них засечки и точки.
+      const fine = new Path2D(), rest = new Path2D();
+      rest.rect(o, o * 0.6, this.W, this.H);
+      for (const [x, y, w, h] of small) for (const q of [fine, rest]) q.rect(x + o, y + o * 0.6, w, h);
       g.translate(-o, -o * 0.6);
-      g.fillRect(o, o * 0.6, this.W, this.H);
+      g.globalAlpha = wear;
+      g.fill(rest, 'evenodd');
+      g.globalAlpha = wear * 0.12;
+      g.fill(fine);
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.globalAlpha = 1;
       g.globalCompositeOperation = 'source-in';
@@ -115,6 +126,7 @@
     let py = y + size * 0.8;
     const put = () => {
       g.fillText(line, ox, py);
+      if (align === 'left') guard(x, py, g.measureText(line).width, size);
       py += size * lh;
     };
     for (const word of s.split(' ')) {
@@ -137,6 +149,7 @@
     if (cut) g.globalCompositeOperation = 'destination-out';
     g.textAlign = align;
     g.fillText(s, align === 'right' ? x + w : align === 'center' ? x + w / 2 : x, base);
+    if (align === 'left') guard(x, base, tw * k, size * k);
     g.restore();
   };
   const dots = (g, x0, y0, w, h, step, ang, fn) => {
@@ -167,6 +180,10 @@
     return clamp(Math.hypot(hx, hy) * 3.1 - 0.05, 0.0, 0.94);
   };
   const up = (s) => s.toUpperCase();
+  /** Состав в строку. Имя не рвётся между строками. */
+  const names = (acts) => acts.map((a) => a.replaceAll(' ', '\u00a0')).join(', ');
+  /** Кегль, при котором все строки столбца влезают и остаются одинаковыми. */
+  const same = (g, list, font, size, w) => { g.save(); g.font = font(size); const k = Math.min(1, ...list.map((t) => w / g.measureText(t).width)); g.restore(); return size * k; };
 
   const RED = '#ff4a3d', BLUE = '#1b3fce', PAPER = '#f1ede2', BLACK = '#141311';
   const art = {};
@@ -181,7 +198,7 @@
       dots(g, 0, 0, W, H, P ? 13 : 16, 0.38, cone(cx, cy, R));
       // Под мелкими строками краски нет: набор читается по чистой бумаге.
       if (P) {
-        g.clearRect(W * 0.6 - 26, 690, W, 262);
+        g.clearRect(W * 0.6 - 26, 678, W, T.lang === 'ru' ? 362 : 280);
         g.clearRect(0, H - 116, W, 116);
       } else g.clearRect(1330, 958, W, H);
     });
@@ -200,8 +217,7 @@
       if (P) {
         row(g, T.hero.dates, F.league, 104, m, 146, 432);
         row(g, T.hero.city, F.league, 104, m + 500, 146, W - m * 2 - 506, { align: 'right' });
-        const q = T.hero.line.split('. ');
-        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.league, 104, W * 0.6, 804 + i * 112, W * 0.4 - m));
+        para(g, T.hero.line, F.league, 88, W * 0.6, 706, W * 0.4 - m + 4, 0.93);
         row(g, T.lang === 'ru' ? 'Музыка и плакат, девятый год' : 'Music and posters, year nine', F.text, 38, m, H - 56, W - m * 2);
       } else {
         const x = 1360, w = W - m - x;
@@ -264,6 +280,9 @@
     const at = (t) => P ? { l: 60 + 26 * (1 - t), r: W - 60 - 26 * (1 - t) } : { l: 1010 - 250 * t + 130, r: W - 150 + 60 * t };
     p.ink(GR, (g) => {
       g.save();
+      g.beginPath();
+      g.rect(22, 22, W - 44, H - 44);
+      g.clip();
       g.lineWidth = 5;
       g.globalAlpha = 0.8;
       const R = rng(26);
@@ -276,7 +295,7 @@
       }
       g.restore();
       // Дождь не перечёркивает мелкие строки.
-      if (!P) g.clearRect(60, 876, 640, 250);
+      if (!P) g.clearRect(60, 830, 690, 300);
       const a = at(0), b = at(1), rw = P ? 34 : 44;
       g.beginPath();
       for (const k of ['l', 'r']) {
@@ -289,13 +308,13 @@
       }
       g.fill();
       const st = (y1 - y0) / n;
+      // Имена одного кегля: ступени равны, и люди на них тоже.
+      g.fontStretch = 'expanded';
       Y.acts.forEach((s, i) => {
         const t = (i + 0.5) / n, e = at(t), h = st * (0.66 + 0.1 * t), y = y0 + st * (i + 0.5) - h / 2;
         g.fillRect(e.l - 4, y, e.r - e.l + 8, h);
-        g.save();
-        g.fontStretch = 'expanded';
-        box(g, s, (z) => F.arch(z, 800), e.l + 26, y + h * 0.17, e.r - e.l - 52, h * 0.66, { ay: 0.5, ax: 0.5, cut: true });
-        g.restore();
+        const z = st * 0.56;
+        row(g, s, (q) => F.arch(q, 800), z, e.l + 26, y + h / 2 + z * 0.355, e.r - e.l - 52, { align: 'center', cut: true });
       });
     }, { dx: 3, dy: 2 });
     p.ink(GR, (g) => {
@@ -310,8 +329,8 @@
         const h = 760 / lines.length;
         lines.forEach((s, i) => box(g, up(s), F.arch, 74, 80 + i * h, 800 - i * 20, h - 34, { sx: 1.9 }));
         g.fontStretch = 'normal';
-        row(g, Y.dates, F.arch, 62, 74, 930, 660);
-        para(g, Y.note, (z) => F.text(z, 600), 38, 74, 976, 600, 1.24);
+        row(g, Y.dates, F.arch, 62, 74, 896, 660);
+        para(g, Y.note, (z) => F.text(z, 650), 44, 74, 930, 640, 1.2);
       }
     }, { mode: 'multiply' });
     if (P) p.ink(GR, (g) => row(g, Y.dates, F.arch, 46, 60, 498, W - 120));
@@ -321,7 +340,7 @@
   // 2025. Семёрка сложена из чисел, простые горят.
   art.y2025 = (T, W, H, P) => {
     const Y = T.years[1], p = new Print(W, H, '#efe8d8'), OR = '#ff7a00', NV = '#14213d';
-    const cols = P ? 11 : 13, rows = P ? 13 : 15, gw = P ? W - 80 : 1010, gh = P ? 960 : H - 80;
+    const cols = P ? 11 : 13, rows = P ? 13 : 15, gw = P ? W - 80 : 1010, gh = P ? 836 : H - 80;
     const x0 = 40, y0 = 40, cw = gw / cols, ch = gh / rows;
     const prime = (n) => {
       if (n < 2) return false;
@@ -346,15 +365,15 @@
       if (P) {
         const s = up(Y.line.replace('.', ''));
         g.fontStretch = 'semi-condensed';
-        box(g, s, (z) => F.mart(z, 800), x, 1040, w, 110, { sx: 1.05 });
-        row(g, Y.dates, F.mart, 40, x, 1212, w);
-        para(g, Y.acts.join(', '), (z) => F.mart(z, 600), 33, x, 1250, w, 1.36);
+        box(g, s, (z) => F.mart(z, 800), x, 920, w, 110, { sx: 1.05 });
+        row(g, Y.dates, F.mart, 50, x, 1086, w);
+        para(g, names(Y.acts), (z) => F.mart(z, 600), 43, x, 1132, w, 1.3);
       } else {
         const ws = up(Y.line.replace('.', '')).split(' ');
         const lines = [ws[0], ws.slice(1, -1).join(' '), ws.at(-1)];
         lines.forEach((s, i) => box(g, s, (z) => F.mart(z, 800), x, 64 + i * 142, w, 112));
         row(g, Y.dates, F.mart, 44, x, 536, w);
-        Y.acts.forEach((s, i) => row(g, s, (z) => F.mart(z, 600), 41, x, 612 + i * 52, w));
+        Y.acts.forEach((s, i) => row(g, s, (z) => F.mart(z, 650), 45, x, 596 + i * 50.5, w));
       }
     }, { mode: 'source-over' });
     p.ink(NV, (g) => {
@@ -384,18 +403,18 @@
         const b = box(g, w[i], F.any, m, y, W - m * 2, h, { sx: 12 });
         y = b.y + b.h + (P ? 34 : 30);
       });
-      const yh = P ? 540 : 398;
+      const yh = P ? 384 : 318;
       g.fillRect(22, y, W - 44, yh);
       box(g, w[3], F.any, m, y + 44, W - m * 2, yh - 88, { sx: 6, cut: true });
       y += yh + (P ? 40 : 34);
       g.fontStretch = 'condensed';
       if (P) {
-        const e = para(g, Y.acts.join(', '), (z) => F.any(z, 800), 41, m, y, W - m * 2, 1.2);
-        row(g, Y.dates, (z) => F.any(z, 900), 41, m, Math.max(e + 46, H - 54), W - m * 2);
+        const e = para(g, names(Y.acts), (z) => F.any(z, 800), 42, m, y, W - m * 2, 1.2);
+        row(g, Y.dates, (z) => F.any(z, 900), 46, m, e + 66, W - m * 2);
       } else {
-        para(g, Y.acts.join(', '), (z) => F.any(z, 800), 43, m, y, 1230, 1.2);
-        row(g, Y.dates, (z) => F.any(z, 900), 52, 1380, y + 44, W - 1380 - m);
-        para(g, Y.note, (z) => F.any(z, 600), 27, 1380, y + 66, W - 1380 - m, 1.22);
+        para(g, names(Y.acts), (z) => F.any(z, 800), 44, m, y, 1180, 1.18);
+        row(g, Y.dates, (z) => F.any(z, 900), 50, 1330, y + 40, W - 1330 - m);
+        para(g, Y.note, (z) => F.text(z, 700), 42, 1330, y + 62, W - 1330 - m, 1.16);
       }
     }, { dx: 4, dy: -3, mode: 'source-over' });
     return p.c;
@@ -404,7 +423,7 @@
   // 2023. Чайка во весь лист с чужим бутербродом.
   art.y2023 = (T, W, H, P) => {
     const Y = T.years[3], p = new Print(W, H, '#f2ead9'), BR = '#7a2f1b', SK = '#8fc4e6';
-    const k = P ? 1.04 : 1.12, ox = P ? -70 : 640, oy = P ? 560 : 30;
+    const k = P ? 1.04 : 1.12, ox = P ? -70 : 640, oy = P ? 690 : 30;
     const X = (x) => ox + x * k, Yy = (y) => oy + y * k;
     const head = (g) => {
       g.beginPath();
@@ -502,19 +521,18 @@
       const s = up(Y.line.replace('.', '')).split(' ');
       if (P) {
         const a = [s.slice(0, -1).join(' '), s.at(-1)];
-        box(g, a[0], F.chan, 52, 64, W - 104, 150, { sx: 1.15 });
-        box(g, a[1], F.chan, 52, 240, W - 104, 210, { sx: 1.15 });
-        row(g, Y.dates, F.chan, 48, 52, 530, W - 104);
-        g.save();
-        g.translate(0, 0);
-        para(g, Y.acts.join(', '), F.chan, 33, 52, 566, 500, 1.24);
-        g.restore();
+        const one = box(g, a[0], F.chan, 52, 64, W - 104, 150, { sx: 1.15 });
+        const two = box(g, a[1], F.chan, 52, one.y + one.h + 40, W - 104, 180, { sx: 1.15 });
+        const y = two.y + two.h + 86;
+        row(g, Y.dates, F.chan, 50, 52, y, W - 104);
+        // Верхние строки идут во всю ширину, нижние обходят голову чайки.
+        para(g, names(Y.acts), F.chan, 42, 52, y + 34, 610, 1.2);
       } else {
         const a = s.length > 2 ? [`${s[0]} ${s[1]}`, s[2]] : s;
         box(g, a[0], F.chan, 70, 70, 900, 150, { sx: 1.1 });
         box(g, a[1], F.chan, 70, 246, 740, 190, { sx: 1.1 });
         row(g, Y.dates, F.chan, 54, 70, 520, 540);
-        Y.acts.forEach((q, i) => row(g, q, F.chan, 50, 70, 640 + i * 62, 600));
+        Y.acts.forEach((q, i) => row(g, q, F.chan, 50, 70, 606 + i * 58, 600));
       }
     });
     return p.c;
@@ -649,11 +667,11 @@
       });
     }, { dx: 2, dy: 2 });
     // Подпись на бумажной ленте, иначе она теряется в листве.
-    const bw = P ? W - 104 : 900, bh = P ? 330 : 178, bx = P ? 52 : W - bw - 70, by = P ? H - bh - 70 : H - bh - 66;
+    const bw = P ? W - 104 : 1010, bh = P ? 330 : 204, bx = P ? 52 : W - bw - 70, by = P ? H - bh - 70 : H - bh - 66;
     p.ink('#efeee0', (g) => g.fillRect(bx, by, bw, bh), { mode: 'source-over' });
     p.ink(DG, (g) => {
-      row(g, Y.dates, F.yng, P ? 54 : 56, bx + 28, by + (P ? 68 : 66), bw - 56);
-      para(g, Y.acts.join(', '), F.yng, P ? 41 : 38, bx + 28, by + (P ? 98 : 88), bw - 56, 1.24);
+      row(g, Y.dates, F.yng, P ? 56 : 60, bx + 28, by + (P ? 68 : 70), bw - 56);
+      para(g, names(Y.acts), F.yng, P ? 46 : 42, bx + 28, by + (P ? 98 : 90), bw - 56, 1.2);
     });
     return p.c;
   };
@@ -664,8 +682,8 @@
     const cx = P ? W * 0.5 : W * 0.33, cy = P ? H * 0.42 : H * 0.53, R = P ? 400 : 500;
     p.ink(BL, (g) => {
       g.lineWidth = P ? 2.6 : 3;
-      for (let r = R * 0.36; r < R; r += P ? 6.4 : 7.4) {
-        const gap = Math.abs(r - R * 0.62) < 9;
+      for (let r = R * 0.47; r < R; r += P ? 6.4 : 7.4) {
+        const gap = Math.abs(r - R * 0.7) < 9;
         if (gap) continue;
         g.beginPath();
         g.arc(cx, cy, r + Math.sin(r) * 0.6, 0, TAU);
@@ -676,18 +694,22 @@
       g.arc(cx, cy, R, 0, TAU);
       g.stroke();
       g.beginPath();
-      g.arc(cx, cy, R * 0.33, 0, TAU);
+      g.arc(cx, cy, R * 0.44, 0, TAU);
       g.arc(cx, cy, R * 0.035, 0, TAU, true);
       g.fill();
-      row(g, Y.acts[0], F.cour, P ? 31 : 36, cx - R * 0.29, cy - R * 0.12, R * 0.58, { align: 'center', cut: true });
-      row(g, Y.acts[1], F.cour, P ? 31 : 36, cx - R * 0.29, cy + R * 0.18, R * 0.58, { align: 'center', cut: true });
+      // Яблоко пластинки: сторона мелко, имя крупно, иначе его не прочесть с дороги.
+      Y.acts.forEach((s, i) => {
+        const [side, who] = s.split(': '), y = cy + (i ? R * 0.17 : -R * 0.22);
+        row(g, side, F.cour, P ? 40 : 46, cx - R * 0.33, y, R * 0.66, { align: 'center', cut: true });
+        row(g, who, F.cour, P ? 47 : 58, cx - R * 0.33, y + (P ? 46 : 56), R * 0.66, { align: 'center', cut: true });
+      });
     });
     p.ink('#e9e4d6', (g) => {
       g.save();
       g.translate(cx, cy);
       for (const a of [-0.9, 2.24]) {
         g.beginPath();
-        g.moveTo(0, 0);
+        g.arc(0, 0, R * 0.46, a + 0.24, a, true);
         g.arc(0, 0, R * 0.985, a, a + 0.24);
         g.closePath();
         g.globalAlpha = 0.45;
@@ -701,11 +723,11 @@
       const x = P ? 56 : 1200, w = W - x - (P ? 56 : 70);
       lines.forEach((s, i) => (P ? box(g, s, F.cour, x, 64 + i * 92, w - (i ? 0 : 0), 70) : box(g, s, F.cour, x, 420 + i * 122, w, 88)));
       if (P) {
-        row(g, Y.dates, F.cour, 46, x, 1130, w);
-        para(g, Y.note, F.cour, 38, x, 1166, w, 1.3);
+        row(g, Y.dates, F.cour, 50, x, 1130, w);
+        para(g, Y.note, F.cour, 43, x, 1168, w, 1.24);
       } else {
-        row(g, Y.dates, F.cour, 54, x, 826, w);
-        para(g, Y.note, F.cour, 38, x, 862, w, 1.3);
+        row(g, Y.dates, F.cour, 56, x, 826, w);
+        para(g, Y.note, F.cour, 45, x, 864, w, 1.18);
       }
     });
     // Марка и гашение.
@@ -794,7 +816,7 @@
     p.ink('#e8e2d2', (g) => {
       if (P) {
         g.fillRect(40, 1180, W - 80, H - 1220);
-      } else g.fillRect(56, 724, 1180, H - 724 - 56);
+      } else g.fillRect(56, 664, 1260, H - 664 - 56);
     }, { mode: 'source-over' });
     p.ink('#e8e2d2', (g) => {
       if (P) {
@@ -805,11 +827,13 @@
     p.ink(BLACK, (g) => {
       if (P) {
         row(g, Y.dates, F.sten, 74, 70, 1270, W - 140);
-        para(g, Y.acts.join(', '), F.sten, 54, 70, 1296, W - 140, 1.08);
+        para(g, names(Y.acts), F.sten, 62, 70, 1290, W - 140, 1.02);
       } else {
-        box(g, s[0], F.sten, 90, 756, 1110, 130, { sx: 1.3 });
-        box(g, s[1], F.sten, 90, 912, 1110, 82, { sx: 1.3 });
-        para(g, `${Y.dates}. ${Y.acts.join(', ')}.`, F.sten, 48, 90, 1022, 1110, 1.05);
+        const w = 1190;
+        box(g, s[0], F.sten, 90, 700, w * 0.6, 112, { sx: 1.3 });
+        row(g, Y.dates, F.sten, 88, 90 + w * 0.66, 806, w * 0.34);
+        box(g, s[1], F.sten, 90, 842, w, 100, { sx: 1.3 });
+        para(g, names(Y.acts), F.sten, 72, 90, 976, w, 1.02);
       }
     });
     return p.c;
@@ -892,42 +916,68 @@
         for (let x = X(430 - i * 24); x < W; x += 8) { const q = Math.sin(x / 46 + i * 2.1); if (Math.sin(x / 190 + i * 1.7) > 0.25) g.lineTo(x, y + q * 5); else { g.stroke(); g.beginPath(); } }
         g.stroke();
       }
+      // Под строкой про дорогу вода гладкая.
+      g.globalCompositeOperation = 'source-over';
+      if (P) g.fillRect(610, 632, W, 200);
+      else g.fillRect(1270, H - 160, W, 130);
     }, { dx: 4, dy: 3 });
     const V = T.map.venues;
+    const R = P ? 46 : 58;
     p.ink(BLACK, (g) => {
       g.save();
-      g.setLineDash([16, 13]);
-      g.lineWidth = 7;
+      g.setLineDash(P ? [14, 12] : [18, 14]);
+      g.lineWidth = P ? 7 : 9;
       g.beginPath();
       [3, 0, 4, 1, 2].forEach((i, k) => (k ? g.lineTo(X(V[i].x), Yy(V[i].y)) : g.moveTo(X(V[i].x), Yy(V[i].y))));
       g.stroke();
       g.restore();
-      V.forEach((v, i) => {
-        g.beginPath();
-        g.arc(X(v.x), Yy(v.y), P ? 44 : 56, 0, TAU);
-        g.fill();
-        box(g, String(i + 1), F.league, X(v.x) - 30, Yy(v.y) - (P ? 25 : 33), 60, P ? 50 : 66, { ax: 0.5, ay: 0.5, cut: true });
-      });
     });
+    // Метки и ярлыки с именами: белое пробито насквозь, улицы под цифрой не просвечивают.
+    const TAG = P ? 54 : 70, side = P ? [1, -1, -1, 1, -1] : [1, -1, -1, 1, -1], drop = [0, 1, 0, 0, -1];
+    const spots = V.map((v, i) => {
+      p.g.font = F.league(TAG);
+      const w = p.g.measureText(v.name).width + (P ? 24 : 32), h = TAG * 1.04, x = X(v.x), y = Yy(v.y);
+      const far = R * 0.72, tx = side[i] > 0 ? x + far : x - far - w, ty = y - h / 2 + (drop[i] * (R + h * 0.36));
+      return { x, y, w, h, tx, ty, turn: [-0.02, 0.018, -0.014, 0.022, -0.018][i] };
+    });
+    const each = (g, f) => spots.forEach((q, i) => { g.save(); g.translate(q.tx + q.w / 2, q.ty + q.h / 2); g.rotate(q.turn); f(q, V[i]); g.restore(); });
+    p.ink(BLACK, (g) => {
+      each(g, (q) => g.fillRect(-q.w / 2, -q.h / 2, q.w, q.h));
+      spots.forEach((q) => { g.beginPath(); g.arc(q.x, q.y, R, 0, TAU); g.fill(); });
+    }, { mode: 'source-over', wear: 0.35 });
+    p.ink(PAPER, (g) => {
+      each(g, (q, v) => { g.font = F.league(TAG); g.textAlign = 'center'; g.fillText(v.name, side[V.indexOf(v)] * R * 0.1, TAG * 0.37); });
+    }, { mode: 'source-over', wear: 0.2 });
+    p.ink('#ffd400', (g) => {
+      spots.forEach((q, i) => box(g, String(i + 1), F.league, q.x - 34, q.y - R * 0.6, 68, R * 1.2, { ax: 0.5, ay: 0.5 }));
+    }, { mode: 'source-over', wear: 0.2 });
+    // Сколько идти, написано по воде.
+    p.ink(PAPER, (g) => {
+      if (P) para(g, T.map.walk, F.league, 60, 640, 640, W - 640 - 40, 0.98, { align: 'right' });
+      else row(g, T.map.walk, F.league, 96, 1300, H - 74, W - 1300 - 66, { align: 'right' });
+    }, { mode: 'source-over', wear: 0.3 });
     p.ink(BLACK, (g) => {
       if (P) {
         row(g, T.map.title, F.league, 128, m, 156, W - m * 2);
         V.forEach((v, i) => {
-          const y = 938 + i * 126;
-          row(g, String(i + 1), F.league, 80, m, y, 50);
-          row(g, v.name, F.league, 80, m + 64, y, W - m * 2 - 64);
-          row(g, v.what, (z) => F.text(z, 600), 42, m + 64, y + 40, W - m * 2 - 64);
+          const y = 940 + i * 124;
+          row(g, String(i + 1), F.league, 86, m, y, 50);
+          row(g, v.name, F.league, 76, m + 66, y - 6, W - m * 2 - 66);
+          row(g, v.what, (z) => F.text(z, 650), 44, m + 66, y + 38, W - m * 2 - 66);
         });
       } else {
-        const ws = T.map.title.split(/, | /);
         const t = T.map.title.split(', ');
         const z = t[0].length > 11 ? 116 : 150;
         const y1 = para(g, `${t[0]},`, F.league, z, m, 78, 540, 0.96);
-        const y0 = para(g, t[1] ?? ws[0], F.league, z, m, y1, 540, 0.96);
+        const y0 = para(g, t[1] ?? '', F.league, z, m, y1, 540, 0.96);
+        // Строка о зале держится своего имени, между залами воздух.
+        const font = (z) => F.text(z, 650), size = same(g, V.map((v) => v.what), font, 44, 486);
+        const top = Math.max(y0 + 66, 480), step = (H - 60 - top) / 5;
         V.forEach((v, i) => {
-          const y = Math.max(y0 + 90, 530) + i * 122;
-          row(g, `${i + 1}. ${v.name}`, F.league, 84, m, y, 540);
-          row(g, v.what, (z) => F.text(z, 600), 42, m, y + 44, 540);
+          const y = top + i * step;
+          row(g, String(i + 1), F.league, 118, m, y + 96, 60);
+          row(g, v.name, F.league, 76, m + 72, y + 48, 470);
+          row(g, v.what, font, size, m + 72, y + 94, 490);
         });
       }
     });

@@ -46,12 +46,16 @@ function stageNow(): number {
     : 0;
 }
 
+/** Отдаём поток браузеру: он успеет нарисовать кадр и ответить на нажатие. */
+const breath = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
 async function start(): Promise<void> {
   const [{ World: Scene }, { measure }, { Sound }] = await Promise.all([
     import('./world/world.ts'),
     import('./world/layout.ts'),
     import('./sound.ts'),
   ]);
+  const { ticketed } = await import('./world/helper.ts');
   const sound = new Sound();
   const canvas = $<HTMLCanvasElement>('.stage canvas'),
     frame = $<HTMLElement>('.frame'),
@@ -112,15 +116,15 @@ async function start(): Promise<void> {
     staleTicket = false;
     const mine = load(`pnb:scraps:${shape()}`, []);
     if (mine.length) cap.textContent = cap.dataset.yours ?? '';
-    await drawTicket(
-      card,
-      { base, lang, portrait: portrait() },
-      mine.length ? mine : scrollScraps(),
-      null,
-      'Post No Bills',
-    );
+    const { width: w, height: h } = card,
+      src = { base, lang, portrait: portrait() },
+      scraps = mine.length ? mine : scrollScraps(),
+      title = 'Post No Bills';
+    // Коллаж клеит фоновый поток. На самой странице холст билета не виден, его рисуем, только если потока нет.
+    const data = await ticketed({ w, h, src, scraps, title });
+    if (!data) await drawTicket(card, src, scraps, null, title);
     drawing = false;
-    world.setTicket(card);
+    world.setTicket(data ? { w, h, data } : card);
   }
 
   await world.start();
@@ -167,6 +171,8 @@ async function start(): Promise<void> {
     idle = 0,
     span = 0;
   const spans: number[] = [];
+  /** Шаг экрана: на 120 Гц кадр в 16 мс это уже пропуск, на 60 Гц норма. */
+  let beat = 1 / 60;
   let gust = -1;
   const stubs = new Stubs(world, sound, say, still);
   const layers = new Layers(
@@ -223,7 +229,8 @@ async function start(): Promise<void> {
       // Раз в две секунды смотрим на медленные кадры, а не на средний: рывки прячутся именно в них.
       if (span > 2) {
         spans.sort((a, b) => a - b);
-        if ((spans[Math.floor(spans.length * 0.9)] ?? 0) > 0.02) world.soften();
+        beat = Math.min(beat, Math.max(1 / 125, spans[Math.floor(spans.length * 0.2)] ?? beat));
+        if ((spans[Math.floor(spans.length * 0.9)] ?? 0) > beat * 1.6) world.soften();
         spans.length = span = 0;
       }
     }
@@ -277,8 +284,10 @@ async function start(): Promise<void> {
     world.setPaste(null);
     root.classList.remove('first');
   }
-  // Драйвер дособирает шейдеры сейчас, пока на экране неподвижная картинка.
+  // Всё тяжёлое делаем сейчас, пока на экране неподвижная картинка: щётка, меню, шейдеры.
   if (intro) await world.loadBrush().catch(() => undefined);
+  await layers.prepare();
+  await breath();
   world.warm();
   root.classList.add('live');
   // Пока грузилось, человек мог уже уйти вниз: тогда клеить у него за спиной незачем.
@@ -298,16 +307,7 @@ async function start(): Promise<void> {
   wake();
   void world.loadRest().then(() => {
     stir();
-    // Меню собираем последним и в простое: до первого нажатия время есть.
-    const later = window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 200));
-    const when = (): void => {
-      if (paste) setTimeout(when, 400);
-      else
-        later(() => {
-          void layers.prepare().then(() => later(() => void ticket()));
-        });
-    };
-    when();
+    if (staleTicket) void ticket();
   });
 
   // ---------- Рука ----------

@@ -259,7 +259,7 @@ export class Layers {
         full = (rest[i] ?? 1) - (rest[i + 1] ?? 0);
       s.style.translate = `${(-d).toFixed(1)}px ${d.toFixed(1)}px`;
       // В узкую щель год не помещается, поэтому он проявляется вместе с полосой.
-      s.style.opacity = clamp((band / full - 0.45) * 2.5).toFixed(2);
+      s.style.opacity = clamp((band / full - 0.3) * 3.2).toFixed(2);
     });
     const full = rest[0] ?? 1,
       // Изнанка едет вдвое быстрее сгиба, и всё, что на ней напечатано, вместе с ней.

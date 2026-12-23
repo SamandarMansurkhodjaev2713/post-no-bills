@@ -60,6 +60,8 @@ export class Scrap {
   private readonly curl: number;
   private readonly lie: Quat;
   private readonly spot: V2;
+  /** Какой стороной кусок ляжет: 1 краской вверх. */
+  private readonly face: number;
 
   constructor(
     readonly data: ScrapData,
@@ -78,7 +80,9 @@ export class Scrap {
     this.rect = [x0, y0, x1 - x0, y1 - y0];
     this.center = [(x0 + x1) / 2, (y0 + y1) / 2];
     const R = random(data.seed);
-    const up = R() < 0.62 ? -1 : 1;
+    // Больше половины лежит краской вверх: по обрывкам видно, что именно сорвали.
+    const up = R() < 0.64 ? -1 : 1;
+    this.face = -up;
     this.lie = quatMul(
       quatAxis(0, 1, 0, R() * 6.28),
       quatAxis(1, 0, 0, (up * Math.PI) / 2 + (R() - 0.5) * 0.16),
@@ -151,6 +155,9 @@ export class Scrap {
       v[k] = (v[k] ?? 0) + ((k === 1 ? -G : 0) + fn * (N[k] ?? 0) - DRAG_EDGE * (vt[k] ?? 0)) * h;
       w[k] = ((w[k] ?? 0) + (tq[k] ?? 0) * 26 * h) * Math.exp(-(1.7 + near * 16) * h);
     }
+    // В воздухе кусок понемногу поворачивается той стороной, которой ляжет.
+    if (this.free >= 1 && near < 1)
+      this.q = quatSlerp(this.q, this.flatTarget(), 1 - Math.exp(-3.4 * h));
     // Тянем к месту на тротуаре мягко, чтобы кусок не улетел за кадр.
     v[0] += (this.spot[0] - p[0]) * 1.2 * h;
     v[2] += (this.spot[1] - p[2]) * 3.2 * h;
@@ -180,10 +187,10 @@ export class Scrap {
     }
   }
 
-  /** Ложится той стороной, к которой ближе, и сохраняет разворот по тротуару. */
+  /** Ложится своей стороной и сохраняет разворот по тротуару. */
   private flatTarget(): Quat {
     const m = quatMat(this.q),
-      up = (m[7] ?? 0) >= 0 ? 1 : -1;
+      up = this.face;
     const X: V3 = [m[0] ?? 1, 0, m[2] ?? 0],
       l = Math.hypot(X[0], X[2]) || 1;
     X[0] /= l;

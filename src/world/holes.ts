@@ -80,7 +80,7 @@ export class Holes {
     const d = this.data[sheet];
     if (!d) return;
     this.touched.add(sheet);
-    const over = above.flatMap((s) => this.data[s] ?? []);
+    const over = above.map((s) => this.data[s]).filter((o) => o !== undefined);
     const px = this.w / (this.hw * 2),
       py = this.h / 2,
       m = Math.max(a[2], b[2]) + SPAN / 2;
@@ -90,20 +90,31 @@ export class Holes {
     const y1 = Math.ceil(clamp((1 - Math.min(a[1], b[1]) + m) * py, 0, this.h));
     const dx = b[0] - a[0],
       dy = b[1] - a[1],
-      l = Math.max(dx * dx + dy * dy, 1e-6);
+      il = 1 / Math.max(dx * dx + dy * dy, 1e-6),
+      dr = b[2] - a[2],
+      far = m * m,
+      tone = 255 / SPAN;
     for (let y = y0; y < y1; y++) {
-      const qy = 1 - (y + 0.5) / py;
-      for (let x = x0; x < x1; x++) {
-        const qx = (x + 0.5) / px - this.hw;
+      const ry = 1 - (y + 0.5) / py - a[1],
+        ahead = fold ? (ry + a[1] - fold.y) * fold.T[1] - 0.012 : 0;
+      for (let x = x0, i = y * this.w + x0; x < x1; x++, i++) {
+        const had = d[i] as number;
+        if (had === 255) continue;
+        const rx = (x + 0.5) / px - this.hw - a[0];
+        let k = (rx * dx + ry * dy) * il;
+        k = k < 0 ? 0 : k > 1 ? 1 : k;
+        const ex = rx - dx * k,
+          ey = ry - dy * k,
+          e2 = ex * ex + ey * ey;
+        // Снаружи полосы считать корень незачем.
+        if (e2 > far) continue;
         // Впереди сгиба бумага ещё держится, даже если попала в ширину полосы.
-        if (fold && (qx - fold.x) * fold.T[0] + (qy - fold.y) * fold.T[1] > 0.012) continue;
-        const k = clamp(((qx - a[0]) * dx + (qy - a[1]) * dy) / l);
-        const s = a[2] + (b[2] - a[2]) * k - Math.hypot(qx - a[0] - dx * k, qy - a[1] - dy * k);
-        const i = y * this.w + x;
+        if (fold && (rx + a[0] - fold.x) * fold.T[0] + ahead > 0) continue;
+        let v = Math.min(255, (a[2] + dr * k - Math.sqrt(e2)) * tone + 127.5);
+        if (v <= had) continue;
         // Глубже рвётся только то, что видно в дыру сверху.
-        let v = clamp((s / SPAN + 0.5) * 255, 0, 255);
-        for (const o of over) v = Math.min(v, o[i] ?? 0);
-        if (v > (d[i] ?? 0)) d[i] = v;
+        for (const o of over) v = Math.min(v, o[i] as number);
+        if (v > had) d[i] = v;
       }
     }
     if (send) this.upload(sheet, d, x0, y0, x1 - x0, y1 - y0);
@@ -120,7 +131,7 @@ export class Holes {
 
   /**
    * То же для полосы, которую только что оторвали. Почти всё уже вырезано по дороге,
-   * остались обрезки под сгибом, поэтому идём с конца и по нескольку отрезков за кадр.
+   * остались обрезки под сгибом, поэтому идём с конца и понемногу.
    */
   cutLater(sheet: number, pts: readonly StrokePoint[], above: readonly number[]): void {
     for (let i = pts.length - 1; i > 0; i--) {
@@ -130,8 +141,14 @@ export class Holes {
     }
     this.step();
   }
+  /** Не дольше полутора миллисекунд за кадр: на слабом телефоне дыра дорежется чуть позже, но без рывка. */
   step(): boolean {
-    for (const { sheet, a, b, above } of this.later.splice(0, 4)) this.cut(sheet, a, b, { above });
+    const until = performance.now() + 1.5;
+    do {
+      const q = this.later.shift();
+      if (!q) break;
+      this.cut(q.sheet, q.a, q.b, { above: q.above });
+    } while (performance.now() < until);
     return this.later.length > 0;
   }
 

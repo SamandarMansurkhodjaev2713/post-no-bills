@@ -1,6 +1,8 @@
 import { LAND, PORT, PORT_PRINT } from '../content/geometry.ts';
-import { arrayTexture, loadBitmap } from '../gl/gl.ts';
+import { arrayTexture } from '../gl/gl.ts';
+import { printed } from './helper.ts';
 import { BARE, LAST_YEAR, NOTES, SHEETS } from './journey.ts';
+import type { Print } from './press.ts';
 
 /** Столько афиш держим в полный размер: четыре нужных и одна запасная, куда едет следующая. */
 const SLOTS = 5;
@@ -22,7 +24,9 @@ export function around(cur: number): number[] {
 interface Piece {
   level: number;
   y: number;
-  bmp: ImageBitmap;
+  w: number;
+  h: number;
+  data: Uint8Array;
 }
 interface Job {
   i: number;
@@ -39,32 +43,17 @@ interface Job {
   done: (slot: number) => void;
 }
 
-/** Уменьшенные копии и нарезку на полосы браузер делает в своём потоке, а не в кадре. */
-async function cutUp(bmp: ImageBitmap, levels: number): Promise<Piece[]> {
-  const out: Piece[] = [];
-  const o: ImageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
-  let src = bmp;
-  for (let level = 0; level < levels; level++) {
-    const w = Math.max(1, bmp.width >> level),
-      h = Math.max(1, bmp.height >> level);
-    if (level)
-      src = await createImageBitmap(src, {
-        ...o,
-        resizeWidth: w,
-        resizeHeight: h,
-        resizeQuality: 'medium',
-      });
-    if (h <= BAND) out.push({ level, y: 0, bmp: src });
-    else {
-      const rows = Array.from({ length: Math.ceil(h / BAND) }, (_, k) => k * BAND);
-      const bands = await Promise.all(
-        rows.map((y) => createImageBitmap(src, 0, y, w, Math.min(BAND, h - y), o)),
-      );
-      bands.forEach((b, k) => out.push({ level, y: rows[k] ?? 0, bmp: b }));
-    }
-  }
-  return out;
-}
+/** Лист уходит в видеопамять узкими полосами, каждая полоса это кусок уже готовых байтов. */
+const cutUp = (p: Print): Piece[] =>
+  p.levels.flatMap(({ w, h, data }, level) =>
+    Array.from({ length: Math.ceil(h / BAND) }, (_, k) => ({
+      level,
+      y: k * BAND,
+      w,
+      h: Math.min(BAND, h - k * BAND),
+      data,
+    })),
+  );
 
 /**
  * Все семнадцать афиш сразу заняли бы больше 200 МБ видеопамяти, и телефон закрыл бы вкладку.
@@ -129,6 +118,14 @@ export class Posters {
     this.filter(this.small);
   }
 
+  /** Уровни крупной и маленькой афиши, когда высота листа занимает px точек экрана. */
+  lod(px: number): [number, number] {
+    return [this.size[1], SMALL[this.format][1]].map((h) => Math.max(0, Math.log2(h / px))) as [
+      number,
+      number,
+    ];
+  }
+
   /** Маленькие оттиски всех листов. */
   async loadSmall(order: readonly number[]): Promise<void> {
     const { version } = this,
@@ -191,7 +188,6 @@ export class Posters {
   /** Заливает одну полосу. false, если ячейка ещё не освободилась. */
   private advance(job: Job): boolean {
     const end = (slot: number): true => {
-      for (const p of job.pieces) p.bmp.close();
       this.queue.splice(this.queue.indexOf(job), 1);
       job.done(slot);
       return true;
@@ -249,7 +245,6 @@ export class Posters {
   private drop(): void {
     this.version++;
     for (const job of this.queue.splice(0)) {
-      for (const p of job.pieces) p.bmp.close();
       job.done(-1);
     }
   }
@@ -263,8 +258,8 @@ export class Posters {
   ): Promise<number> {
     const { version } = this,
       url = `${o.folder ?? this.folder}${size}/${SHEETS[i] ?? 'hero'}.webp`;
-    const pieces = await loadBitmap(url, w, h)
-      .then((b) => cutUp(b, o.big ? LEVELS.big : LEVELS.small))
+    const pieces = await printed({ url, w, h, levels: o.big ? LEVELS.big : LEVELS.small })
+      .then(cutUp)
       .catch(() => null);
     if (!pieces || version !== this.version) return -1;
     return new Promise((done) => {
@@ -297,7 +292,7 @@ export class Posters {
     await Promise.all([run(), run()]);
   }
 
-  private put(tex: WebGLTexture, layer: number, { level, y, bmp }: Piece): void {
+  private put(tex: WebGLTexture, layer: number, { level, y, w, h, data }: Piece): void {
     const { gl } = this;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
     gl.texSubImage3D(
@@ -306,12 +301,13 @@ export class Posters {
       0,
       y,
       layer,
-      bmp.width,
-      bmp.height,
+      w,
+      h,
       1,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
-      bmp,
+      data,
+      y * w * 4,
     );
   }
 
