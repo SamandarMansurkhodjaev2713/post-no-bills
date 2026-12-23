@@ -15,7 +15,10 @@ const nb = (s: string): string =>
 const depth = (kind: PageKind, T: Content): string =>
   './' + '../'.repeat((T.lang === 'ru' ? 1 : 0) + (kind === 'tickets' ? 1 : 0));
 
-/** Выполняется до первой отрисовки: язык, режим сцены, интро. Хранилище может быть закрыто. */
+/**
+ * Выполняется до первой отрисовки: язык, режим сцены, интро. Хранилище может быть закрыто.
+ * Браузер вправе пропустить переход между страницами, и это не ошибка: гасим только его отказ.
+ */
 const boot = (
   kind: PageKind,
   T: Content,
@@ -30,6 +33,7 @@ ${
     ? `var l=q.get('lang')||g('localStorage','pnb:lang'),i=d.referrer&&d.referrer.indexOf(location.origin)===0;if(!l&&!i&&/^ru\\b/i.test(navigator.language||''))l='ru';if(l==='ru'&&!i){location.replace('ru/'+location.search+location.hash);return}`
     : ''
 }
+['pageswap','pagereveal'].forEach(function(n){addEventListener(n,function(v){var t=v.viewTransition,o=function(){};if(t){t.ready.catch(o);t.finished.catch(o)}})});
 e.classList.add('js');var still=w.matchMedia('(prefers-reduced-motion: reduce)').matches;if(still)e.classList.add('still');
 ${
   kind === 'home'

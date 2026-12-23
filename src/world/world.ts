@@ -1,4 +1,4 @@
-import { LAND, PORT, STUBS, STUB_TOP, TICKET_RATIO, TICKET_SPOT } from '../content/geometry.ts';
+import { STUBS, STUB_TOP, TICKET_RATIO, TICKET_SPOT } from '../content/geometry.ts';
 import {
   arrayTexture,
   Grid,
@@ -34,6 +34,7 @@ import {
   TICKETS,
   type Piece,
 } from './journey.ts';
+import { around, Posters } from './posters.ts';
 import { EYE, GROUND, type Layout } from './layout.ts';
 import { lightAt, type Light, type LightMode } from './light.ts';
 import { chase, clamp, lerp, random, smooth, wander, type V2 } from './math.ts';
@@ -85,7 +86,8 @@ export class World {
   private pave: WebGLTexture;
   private brush: WebGLTexture | null = null;
   private ticket: WebGLTexture;
-  private posters: WebGLTexture | null = null;
+  private readonly posters: Posters;
+  private near = -1;
   private left: WebGLTexture | null = null;
   private holes: Holes | null = null;
   private readonly shadowTex: WebGLTexture;
@@ -94,10 +96,7 @@ export class World {
   private readonly scratch: WebGLFramebuffer;
 
   private layout: Layout | null = null;
-  private size: [number, number] = [LAND.w, LAND.h];
   private format = '';
-  private loadToken = 0;
-  private readonly ready = new Set<number>();
   private dpr = 1;
   private slow = 0;
 
@@ -164,6 +163,7 @@ export class World {
     this.shadowTex = gl.createTexture();
     this.shadowFbo = gl.createFramebuffer();
     this.scratch = gl.createFramebuffer();
+    this.posters = new Posters(gl, `${o.base}posters/${o.lang}/`, () => (this.dirty = true));
     this.light = lightAt('now', new Date(), false);
   }
 
@@ -181,12 +181,18 @@ export class World {
     for (const p of all) p.finish();
     const { base } = this.o;
     const [relief, ply, pave] = await Promise.all(
-      ['relief', 'ply', 'pave'].map((n) => loadBitmap(`${base}tex/${n}.webp`)),
+      // Тротуар на телефоне это узкая полоска, ему хватает половины.
+      ['relief', 'ply', 'pave'].map((n) => {
+        const half =
+          n === 'pave' && matchMedia('(max-aspect-ratio: 1/1)').matches ? 512 : undefined;
+        return loadBitmap(`${base}tex/${n}.webp`, half, half);
+      }),
     );
     if (!relief || !ply || !pave) return;
     this.relief = tileTexture(this.gl, relief);
     this.ply = tileTexture(this.gl, ply);
     this.pave = tileTexture(this.gl, pave);
+    for (const b of [relief, ply, pave]) b.close();
     this.dirty = true;
   }
 
@@ -226,27 +232,16 @@ export class World {
   }
 
   private setFormat(format: 'land' | 'port', l: Layout): void {
-    const { gl } = this,
-      src = format === 'land' ? LAND : PORT;
+    const { gl } = this;
     this.format = format;
-    const need = l.ppm * 2 * this.dpr,
-      k = need < src.h * 0.8 ? 0.78 : 1;
-    this.size = [Math.round(src.w * k), Math.round(src.h * k)];
-    for (const t of [this.posters, this.left]) if (t) gl.deleteTexture(t);
+    if (this.left) gl.deleteTexture(this.left);
     this.holes?.dispose();
-    this.ready.clear();
     this.hanging.length = 0;
     this.scraps.length = 0;
     this.rip = null;
-    const levels = 5;
-    this.posters = arrayTexture(gl, gl.RGBA8, ...this.size, MAX_SHEETS, levels);
+    this.near = -1;
+    this.posters.setFormat(format, l.ppm * 2 * this.dpr, this.scratch);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.scratch);
-    gl.clearColor(0.9, 0.88, 0.83, 1);
-    for (let i = 0; i < MAX_SHEETS; i++) {
-      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.posters, 0, i);
-      if (i === BARE) gl.clearColor(1, 1, 1, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-    }
     this.holes = new Holes(gl, l.hw, l.portrait);
     const { w, h } = this.holes;
     this.left = arrayTexture(gl, gl.R8, w, h, MAX_SHEETS);
@@ -291,40 +286,14 @@ export class World {
     this.hanging.push(r);
   }
 
-  /** Грузит афиши: сначала то, что в кадре, потом соседей. */
-  async loadPosters(order: readonly number[]): Promise<void> {
-    const token = ++this.loadToken,
-      tex = this.posters,
-      { gl } = this,
-      [w, h] = this.size;
-    if (!tex) return;
-    const queue = order.filter((i) => !this.ready.has(i));
-    const pull = async (): Promise<void> => {
-      for (let i = queue.shift(); i !== undefined; i = queue.shift()) {
-        const url = `${this.o.base}posters/${this.o.lang}/${this.format}/${SHEETS[i] ?? 'hero'}.webp`;
-        const bmp = await loadBitmap(url, w, h).catch(() => null);
-        if (token !== this.loadToken || !bmp) continue;
-        gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
-        bmp.close();
-        this.ready.add(i);
-        this.dirty = true;
-      }
-    };
-    await Promise.all([pull(), pull()]);
-    if (token !== this.loadToken) return;
-    if (this.ready.size === MAX_SHEETS) {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
-      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      const an = gl.getExtension('EXT_texture_filter_anisotropic');
-      if (an) gl.texParameteri(gl.TEXTURE_2D_ARRAY, an.TEXTURE_MAX_ANISOTROPY_EXT, 4);
-      this.dirty = true;
-    }
+  /** Крупные листы, без которых первый кадр показать нельзя. */
+  loadFirst(sheets: readonly number[]): Promise<void> {
+    return this.posters.show(sheets);
   }
-
-  isReady(...sheets: number[]): boolean {
-    return sheets.every((s) => this.ready.has(s));
+  /** Маленькие оттиски всей стены, начиная с того места, где стоит посетитель. */
+  loadRest(): Promise<void> {
+    const n = SHEETS.length;
+    return this.posters.loadSmall(SHEETS.map((_, i) => (this.sheet + i) % n));
   }
 
   setLight(mode: LightMode): void {
@@ -351,6 +320,11 @@ export class World {
   /** Место в пути: целая часть это лист, дробная это доля его секции. */
   setStage(s: number, jump = false): void {
     this.goal = clamp(s, 0, BARE);
+    const near = Math.floor(this.goal);
+    if (near !== this.near) {
+      this.near = near;
+      void this.posters.show(around(near));
+    }
     if (jump) {
       this.stage = this.goal;
       this.cross.t = 1;
@@ -692,13 +666,16 @@ export class World {
     if (t === null) {
       this.paste = null;
       this.wet = 1;
+      // Щётка больше не понадобится.
+      this.gl.deleteTexture(this.brush);
+      this.brush = null;
     } else this.paste = { t, wet: 1 };
     this.dirty = true;
   }
 
   /** Возвращает true, пока сцене есть что двигать. */
   frame(dt: number): boolean {
-    if (!this.layout || !this.posters) return false;
+    if (!this.layout) return false;
     this.time += dt;
     const still = this.o.still;
     this.lightTimer += dt;
@@ -855,6 +832,8 @@ export class World {
       uNoise: 0,
       uRelief: 1,
       uPosters: 2,
+      uSmall: 10,
+      uSlot: this.posters.slot,
       uHand: 3,
       uLeft: 4,
     };
@@ -896,7 +875,8 @@ export class World {
     const common = this.common();
     this.bind(0, gl.TEXTURE_2D, this.noise);
     this.bind(1, gl.TEXTURE_2D, this.relief);
-    this.bind(2, gl.TEXTURE_2D_ARRAY, this.posters);
+    this.bind(2, gl.TEXTURE_2D_ARRAY, this.posters.big);
+    this.bind(10, gl.TEXTURE_2D_ARRAY, this.posters.small);
     this.bind(3, gl.TEXTURE_2D_ARRAY, holes.texture);
     this.bind(4, gl.TEXTURE_2D_ARRAY, this.left);
     const pieceU: Record<string, Uniform> = {
@@ -1206,7 +1186,6 @@ export class World {
   }
 
   dispose(): void {
-    this.loadToken++;
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }

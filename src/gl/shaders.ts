@@ -26,10 +26,18 @@ uniform vec4 uCar;      // фары: позиция и сила
 uniform vec2 uLife;     // сила теней листвы, фаза прохожего
 uniform sampler2D uNoise;
 uniform sampler2D uRelief;
-uniform sampler2DArray uPosters;
+uniform sampler2DArray uPosters;  // крупные, только ближайшие листы
+uniform sampler2DArray uSmall;    // маленькие оттиски всех листов
+uniform float uSlot[${MAX_SHEETS}];          // где лежит крупный, −1 если нигде
 uniform sampler2DArray uHand;
 uniform sampler2DArray uLeft;
 
+vec3 poster(vec2 uv, float s){
+  // Обе выборки делаем всегда: в ветке у них не было бы производных для мипов.
+  float at = uSlot[int(s + .5)];
+  vec3 a = texture(uSmall, vec3(uv, s)).rgb, b = texture(uPosters, vec3(uv, max(at, 0.))).rgb;
+  return at < 0. ? a : b;
+}
 float n1(vec2 p){ return texture(uNoise, p / 256.).r; }
 vec4 n4(vec2 p){ return texture(uNoise, p / 256.); }
 float fbm(vec2 p){ return n1(p) * .53 + n1(p * 2.03 + 17.) * .27 + n1(p * 4.1 + 5.) * .2; }
@@ -162,8 +170,6 @@ uniform vec4 uHover[2];              // приподнятая кромка: т�
 uniform vec4 uCross;                 // подмена листа без движения: с какого, на какой, доля
 uniform vec4 uWet;                   // свежий клей: y кромки, сила, блеск, x щётки
 out vec4 o;
-
-vec3 poster(vec2 uv, float layer){ return texture(uPosters, vec3(uv, layer)).rgb; }
 
 vec3 ply(vec2 p, out vec3 n){
   vec2 u = vec2(p.x + .17, -p.y + .1) / vec2(1.22, 2.44);
@@ -539,7 +545,7 @@ void main(){
   vec3 c;
   float gloss = .02, w = rimWidth(q + uMine.x);
   if (front) {
-    c = texture(uPosters, vec3(uv, uMine.x)).rgb;
+    c = poster(uv, uMine.x);
     c *= .97 + .05 * n1(q * 520.);
     if (d < w * .7) c = vec3(.95, .935, .9) * (.86 + .14 * n1(q * 400.));
     gloss += paste(q, uMine.x + 1.) * .1;
@@ -550,10 +556,10 @@ void main(){
     float g = paste(q * 1.1, uMine.x + 6.);
     c = mix(c, vec3(.8, .73, .58), g * .42);
     gloss = .03 + g * .3;
-    vec3 own = texture(uPosters, vec3(uv, uMine.x)).rgb;
+    vec3 own = poster(uv, uMine.x);
     c *= mix(vec3(1.), own, .13);
     if (uUnder >= 0.) {
-      vec3 u = texture(uPosters, vec3(uv, uUnder)).rgb;
+      vec3 u = poster(uv, uUnder);
       float pick = smoothstep(.5, .64, fbm(q * vec2(9., 5.) + uMine.x * 7.));
       c *= mix(vec3(1.), u, .12 + pick * .34);
     }

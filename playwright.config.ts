@@ -10,8 +10,8 @@ const gpu =
 
 export default defineConfig({
   testDir: 'tests',
-  fullyParallel: true,
-  workers: process.env.CI ? 2 : 3,
+  // Каждая страница держит в видеопамяти семнадцать афиш, поэтому стены открываем по одной.
+  workers: 1,
   retries: process.env.CI ? 1 : 0,
   timeout: 45_000,
   reporter: [['list']],

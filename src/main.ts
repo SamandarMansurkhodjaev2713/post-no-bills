@@ -132,12 +132,10 @@ async function start(): Promise<void> {
   };
   arrange();
 
-  const now = Math.floor(stageNow()),
-    all = Array.from({ length: 17 }, (_, i) => i);
+  const now = Math.floor(stageNow());
   const intro = root.classList.contains('first');
   const first = intro ? [5, 0] : [now, Math.min(now + 1, 16)];
-  const later = [...new Set([...first, now + 1, 5, ...all.map((i) => (now + i) % 17)])];
-  await world.loadPosters(first);
+  await world.loadFirst(first);
   world.setStage(stageNow(), true);
 
   // ---------- Один цикл на страницу ----------
@@ -224,9 +222,10 @@ async function start(): Promise<void> {
       return;
     }
     width = innerWidth;
+    const before = shapeNow;
     arrange();
-    void world.loadPosters(later);
     world.setStage(stageNow(), true);
+    if (before !== shapeNow) void world.loadRest().then(stir);
     stir();
   });
 
@@ -249,7 +248,7 @@ async function start(): Promise<void> {
       addEventListener(e, endIntro, { once: true, passive: true });
   }
   wake();
-  void world.loadPosters(later).then(stir);
+  void world.loadRest().then(stir);
 
   // ---------- Рука ----------
   const wall = $<HTMLElement>('main');

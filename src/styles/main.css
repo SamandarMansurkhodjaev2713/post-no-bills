@@ -373,13 +373,8 @@ html:not(.gl) .bar {
     Impact,
     sans-serif;
   transform: rotate(3deg);
-  transition:
-    visibility 0.3s,
-    transform 0.4s var(--give);
+  transition: transform 0.4s var(--give);
   text-align: left;
-  max-width: 11em;
-}
-.grip__hint {
   visibility: hidden;
   white-space: nowrap;
 }
@@ -390,6 +385,10 @@ html:not(.gl) .bar {
 
 .calm.used .grip__hint {
   visibility: hidden;
+  /* Сначала отваливается, потом исчезает. */
+  transition:
+    transform 0.4s var(--give),
+    visibility 0s 0.3s;
   transform: rotate(16deg) translateY(30px);
 }
 .tabs {
@@ -1187,10 +1186,10 @@ summary {
     width: 100%;
     height: 30%;
   }
-  /* Сверху на узком экране шапка, поэтому ярлык висит внизу, на чистом поле афиши. */
   .grip__hint {
+    /* Висит на голой доске прямо над тем краем, за который надо тянуть. */
     right: 6px;
-    top: calc(333.3% - 40px);
+    top: -36px;
     padding: 6px 10px;
     font-size: 22px;
     transform: rotate(-2deg);
