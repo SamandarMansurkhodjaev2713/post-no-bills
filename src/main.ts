@@ -244,12 +244,23 @@ async function start(): Promise<void> {
   if (intro && scrollY > 8) root.classList.remove('first');
   else if (intro) {
     seen();
-    await world.loadBrush().catch(() => undefined);
-    paste = { t: 0, stroke: -1 };
-    world.setPaste(0);
-    root.classList.remove('first');
+    // Слушаем до загрузки щётки: нетерпеливый человек мог нажать, пока она едет.
+    let skip = false;
     for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const)
-      addEventListener(e, endIntro, { once: true, passive: true });
+      addEventListener(
+        e,
+        () => {
+          skip = true;
+          endIntro();
+        },
+        { once: true, passive: true },
+      );
+    await world.loadBrush().catch(() => undefined);
+    if (!skip) {
+      paste = { t: 0, stroke: -1 };
+      world.setPaste(0);
+    }
+    root.classList.remove('first');
   }
   wake();
   void world.loadRest().then(stir);

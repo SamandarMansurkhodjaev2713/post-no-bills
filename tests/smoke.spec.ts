@@ -67,6 +67,11 @@ test('рукой срывается кусок, след остаётся пос
   await page.waitForTimeout(500);
   await page.mouse.up();
   await expect.poll(() => saved(page)).toBeGreaterThan(0);
+  // Рвали афишу фестиваля: программа под ней должна остаться целой.
+  const sheets = await page.evaluate(
+    () => JSON.parse(localStorage.getItem('pnb:rips:land') ?? '[]') as { s: number }[],
+  );
+  expect(sheets.map((r) => r.s)).toEqual(sheets.map(() => 0));
   await expect(page.locator('.again')).toBeVisible();
   await page.reload();
   await live(page);
@@ -161,6 +166,10 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   await pay.click();
   await expect(page.locator('.done')).toBeVisible();
   await expect(page.locator('.done__sum')).toHaveText('Saturday 12 June, €38');
+  // Сорванная квитанция падает за край экрана и не оставляет под собой пустой страницы.
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight))
+    .toBeLessThanOrEqual(0);
   await page.locator('.change').click();
   await expect(page.locator('#name')).toHaveValue('Mirre');
   expect(errors).toEqual([]);
@@ -186,15 +195,27 @@ test('меню слоёв: открывается, держит фокус, ве
   await expect(page.locator('#layers')).toBeHidden();
   await expect(page.locator('.corner')).toBeFocused();
   await page.locator('.corner').click();
-  await page.locator('#layers a[href="#y2022"] span').click();
+  await page.locator('#layers a[href="#y2021"] span').click();
   await expect(page.locator('#layers')).toBeHidden();
   await expect
     .poll(() =>
       page
-        .locator('#y2022')
+        .locator('#y2021')
         .evaluate((e) => Math.abs(e.getBoundingClientRect().top) < innerHeight * 0.9),
     )
     .toBe(true);
+});
+
+test('внизу страницы подпись к билету не заходит под шапку', async ({ page }) => {
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  await page.evaluate(() => {
+    scrollTo({ top: document.body.scrollHeight, behavior: 'instant' });
+  });
+  const cap = await page.locator('.end__cap').boundingBox(),
+    bar = await page.locator('.bar').boundingBox();
+  if (!cap || !bar) throw new Error('нет подписи');
+  expect(cap.y).toBeGreaterThan(bar.y + bar.height);
 });
 
 test('404 говорит, что случилось, и возвращает к стене', async ({ page }) => {

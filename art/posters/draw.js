@@ -512,8 +512,8 @@
       } else {
         const a = s.length > 2 ? [`${s[0]} ${s[1]}`, s[2]] : s;
         box(g, a[0], F.chan, 70, 70, 900, 150, { sx: 1.1 });
-        box(g, a[1], F.chan, 70, 246, 900, 190, { sx: 1.1 });
-        row(g, Y.dates, F.chan, 54, 70, 520, 620);
+        box(g, a[1], F.chan, 70, 246, 740, 190, { sx: 1.1 });
+        row(g, Y.dates, F.chan, 54, 70, 520, 540);
         Y.acts.forEach((q, i) => row(g, q, F.chan, 50, 70, 640 + i * 62, 600));
       }
     });

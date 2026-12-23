@@ -12,13 +12,16 @@ function rough(li: HTMLElement, i: number): void {
   if (!a || !print || !size) return;
   // Метр в этом масштабе равен 520 пикселям: зерно рваного края такое же, как на стене.
   const metre = 520,
+    // На телефоне полосы узкие, и глубокий вырыв доставал бы до цифр года.
+    deep = matchMedia('(max-aspect-ratio: 1/1)').matches ? 0.8 : 1.5,
     long = (size * Math.SQRT2) / metre,
     n = Math.round(long * 130);
   const cut = (inner: boolean): string => {
     const pts = ['100% 0'];
     for (let k = n; k >= 0; k--) {
       const s = (k / n) * long,
-        d = (tear(s, i * 17 + 2) * 1.5 + (inner ? 0.004 + fibre(s, i * 17 + 2) : 0)) * metre,
+        d =
+          (tear(s, i * 17 + 2) * deep + (inner ? fibre(s, i * 17 + 2) * (deep * 0.75) : 0)) * metre,
         at = (k / n) * size,
         o = d * Math.SQRT1_2;
       pts.push(`${(at + o).toFixed(1)}px ${(at - o).toFixed(1)}px`);

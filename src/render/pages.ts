@@ -126,7 +126,7 @@ function home(T: Content): string {
 <a class="mark" href="#poster" aria-label="PNB, ${esc(T.nav.home)}">PNB</a>
 <nav aria-label="${esc(T.nav.label)}"><a href="#thu">${T.nav.programme}</a><a href="#y2026">${T.nav.years}</a><a href="#map">${T.nav.practical}</a></nav>
 ${langLink('home', T)}
-<button type="button" class="corner" aria-expanded="false" aria-controls="layers"><span class="corner__fan" aria-hidden="true"><i></i><i></i><i></i></span><span class="corner__txt">${T.nav.menu}</span></button>
+<button type="button" class="corner" data-menu aria-expanded="false" aria-controls="layers"><span class="corner__fan" aria-hidden="true"><i></i><i></i><i></i></span><span class="corner__txt">${T.nav.menu}</span></button>
 </header>
 <div class="stage" aria-hidden="true"><div class="frame">${picture('hero', T, true)}</div><div class="frame frame--old">${picture('bare', T, true)}</div><canvas></canvas></div>
 <div class="over" role="region" aria-label="${esc(T.nav.wall)}">

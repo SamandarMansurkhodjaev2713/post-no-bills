@@ -638,7 +638,7 @@ html:not(.gl) .over,
 html:not(.gl) .stage {
   display: none;
 }
-html:not(.gl) main {
+html:not(.gl) .home main {
   padding: 76px 0 40px;
   background: url('/tex/ply-s.webp') 50% 0 / 460px auto;
 }
@@ -711,7 +711,11 @@ html:not(.gl) .corner {
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgb(20 19 17 / 0.62);
+  background: rgb(20 19 17 / 0.8);
+}
+/* Под открытым меню нет ни кнопок стены, ни подвала: их строки спорили бы с пунктами. */
+:root:has(.layers:not([hidden])) :is(.over, .foot) {
+  visibility: hidden;
 }
 .layers ul {
   position: absolute;
@@ -925,8 +929,10 @@ html:not(.gl) .corner {
 }
 /* Оплаченная квитанция срывается с одной скобы, поворачивается на ней и падает. */
 .slip.paid {
-  overflow: clip;
-  overflow-clip-margin: 200px;
+  /* Упавшая квитанция не должна удлинять страницу вниз, поэтому слип для неё и рама, и нож. */
+  position: relative;
+  min-height: 100svh;
+  overflow-y: clip;
 }
 .paid form {
   transform: translateY(110vh) rotate(24deg);

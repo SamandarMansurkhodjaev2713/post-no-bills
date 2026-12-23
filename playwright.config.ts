@@ -10,16 +10,17 @@ const gpu =
 
 export default defineConfig({
   testDir: 'tests',
-  // Каждая страница держит в видеопамяти семнадцать афиш, поэтому стены открываем по одной.
+  // Каждая стена занимает видеопамять, поэтому открываем их по одной.
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   timeout: 45_000,
   reporter: [['list']],
-  use: { baseURL: `http://127.0.0.1:${port}/`, trace: 'on-first-retry' },
+  use: { baseURL: `http://localhost:${port}/`, trace: 'on-first-retry' },
   webServer: {
-    command: `npx vite preview --port ${port} --strictPort --host 127.0.0.1`,
-    url: `http://127.0.0.1:${port}/`,
-    reuseExistingServer: false,
+    command: `npx vite preview --port ${port} --strictPort`,
+    url: `http://localhost:${port}/`,
+    // Vite не поднимает второй просмотр того же проекта, поэтому дома берём уже открытый.
+    reuseExistingServer: !process.env.CI,
   },
   projects: [
     {
