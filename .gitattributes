@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.blend filter=lfs diff=lfs merge=lfs -text
+*.woff2 binary
+*.webp binary
+*.glb binary

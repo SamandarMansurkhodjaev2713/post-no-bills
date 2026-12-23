@@ -1,0 +1,9 @@
+dist
+node_modules
+.work
+art
+public
+package-lock.json
+playwright-report
+test-results
+docs/media
