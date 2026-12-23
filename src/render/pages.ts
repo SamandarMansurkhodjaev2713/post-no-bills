@@ -15,6 +15,10 @@ const nb = (s: string): string =>
 const depth = (kind: PageKind, T: Content): string =>
   './' + '../'.repeat((T.lang === 'ru' ? 1 : 0) + (kind === 'tickets' ? 1 : 0));
 
+/** Согласие на переход браузер проверяет раньше, чем приходит таблица стилей, поэтому оно прямо здесь. */
+const OPT_IN =
+  '<style>@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style>';
+
 /**
  * Выполняется до первой отрисовки: язык, режим сцены, интро. Хранилище может быть закрыто.
  * Браузер вправе пропустить переход между страницами, и это не ошибка: гасим только его отказ.
@@ -33,7 +37,7 @@ ${
     ? `var l=q.get('lang')||g('localStorage','pnb:lang'),i=d.referrer&&d.referrer.indexOf(location.origin)===0;if(!l&&!i&&/^ru\\b/i.test(navigator.language||''))l='ru';if(l==='ru'&&!i){location.replace('ru/'+location.search+location.hash);return}`
     : ''
 }
-['pageswap','pagereveal'].forEach(function(n){addEventListener(n,function(v){var t=v.viewTransition,o=function(){};if(t){t.ready.catch(o);t.finished.catch(o)}})});
+['pageswap','pagereveal'].forEach(function(n){addEventListener(n,function(v){var t=v.viewTransition,o=function(){};if(t){t.ready.catch(o);t.finished.catch(o);t.updateCallbackDone.catch(o)}})});
 e.classList.add('js');var still=w.matchMedia('(prefers-reduced-motion: reduce)').matches;if(still)e.classList.add('still');
 ${
   kind === 'home'
@@ -52,6 +56,7 @@ const head = (kind: PageKind, T: Content, title: string, description: string): s
     tail = kind === 'tickets' ? 'tickets/' : '';
   return `<head>
 <meta charset="utf-8">
+${OPT_IN}
 <script>${boot(kind, T)}</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${esc(title)}</title>

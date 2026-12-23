@@ -1,4 +1,4 @@
-import { LAND, PORT } from '../content/geometry.ts';
+import { LAND, PORT, PORT_PRINT } from '../content/geometry.ts';
 import { arrayTexture, loadBitmap } from '../gl/gl.ts';
 import { BARE, LAST_YEAR, NOTES, SHEETS } from './journey.ts';
 
@@ -46,7 +46,7 @@ export class Posters {
     this.version++;
     this.format = format;
     const src = format === 'land' ? LAND : PORT,
-      k = format === 'port' ? 0.8 : need < src.h * 0.8 ? 0.78 : 1;
+      k = format === 'port' ? PORT_PRINT : need < src.h * 0.8 ? 0.78 : 1;
     this.size = [Math.round(src.w * k), Math.round(src.h * k)];
     gl.deleteTexture(this.big);
     gl.deleteTexture(this.small);

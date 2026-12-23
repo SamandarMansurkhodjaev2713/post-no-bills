@@ -1288,10 +1288,7 @@ summary {
     top: 0;
   }
 }
-/* Переход между страницами: старая сорвалась со стены, под ней новая. */
-@view-transition {
-  navigation: auto;
-}
+/* Переход между страницами: старая сорвалась со стены, под ней новая. Включается в <head>. */
 ::view-transition-old(root) {
   z-index: 1;
   animation: drop 0.56s cubic-bezier(0.6, 0, 0.9, 0.55) both;
@@ -1316,9 +1313,6 @@ summary {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  @view-transition {
-    navigation: none;
-  }
   .paid form {
     display: none;
   }
