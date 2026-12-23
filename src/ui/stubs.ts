@@ -1,0 +1,68 @@
+import { STUBS } from '../content/geometry.ts';
+import { PRICE } from '../price.ts';
+import { load, save } from '../store.ts';
+import type { Sound } from '../sound.ts';
+import type { World } from '../world/world.ts';
+
+/** Шесть отрывных корешков. Оторвал, и он у вас в руке: кнопка внизу считает сумму. */
+export class Stubs {
+  private mask = load('pnb:stubs', 0);
+  private readonly buttons = [...document.querySelectorAll<HTMLButtonElement>('.tab')];
+  private readonly go = document.querySelector<HTMLAnchorElement>('.go');
+  private readonly text = this.go?.textContent.trim() ?? '';
+
+  constructor(
+    private readonly world: World,
+    private readonly sound: Sound,
+    private readonly say: HTMLElement,
+    private readonly still: boolean,
+  ) {
+    this.world.setStubs(this.mask, -1);
+    this.show();
+  }
+
+  attach(stir: () => void): void {
+    this.buttons.forEach((b, i) => {
+      b.addEventListener('click', () => {
+        const off = ((this.mask >> i) & 1) === 0;
+        this.mask ^= 1 << i;
+        this.world.setStubs(this.mask, off ? i : -1);
+        if (off) this.sound.snap();
+        else this.sound.paste();
+        save('pnb:stubs', this.mask);
+        this.show();
+        this.say.textContent = this.go?.textContent ?? '';
+        stir();
+      });
+      const lift = (on: boolean) => (): void => {
+        this.world.stubHover = on && !this.still ? i : -1;
+        stir();
+      };
+      b.addEventListener('pointerenter', lift(true));
+      b.addEventListener('focus', lift(true));
+      b.addEventListener('pointerleave', lift(false));
+      b.addEventListener('blur', lift(false));
+    });
+  }
+
+  private show(): void {
+    let one = 0,
+      four = 0;
+    for (let i = 0; i < STUBS; i++) {
+      if (((this.mask >> i) & 1) === 0) continue;
+      if (i < STUBS / 2) one++;
+      else four++;
+    }
+    this.buttons.forEach((b, i) =>
+      b.setAttribute('aria-pressed', String(((this.mask >> i) & 1) === 1)),
+    );
+    const sum = one * PRICE.one + four * PRICE.four,
+      span = this.go?.querySelector('span');
+    if (!this.go || !span) return;
+    const ru = document.documentElement.lang === 'ru';
+    span.textContent = sum
+      ? `${this.say.dataset.pay ?? ''} ${ru ? `${sum} €` : `€${sum}`}`
+      : this.text;
+    this.go.href = sum ? 'tickets/' : '#tickets';
+  }
+}
