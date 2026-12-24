@@ -96,7 +96,8 @@ function show(): void {
       b.disabled = b.dataset.n === '1' ? count[k] >= MAX : count[k] === 0;
     });
   }
-  $<HTMLElement>('.which').hidden = count.one === 0;
+  // Строка с днём стоит всегда. Раньше она появлялась с первым билетом и увозила из-под руки всё, что ниже.
+  day.disabled = count.one === 0;
   $<HTMLElement>('#total').textContent = euro(sum());
   label();
 }

@@ -58,8 +58,6 @@ export interface SavedRip {
   p: StrokePoint[];
   /** Сквозь дыры каких листов рвали. */
   a?: number[];
-  /** Направление висящего лоскута; нет, если кусок оторвался. */
-  h?: V2;
 }
 
 export interface WorldEvents {
@@ -93,7 +91,8 @@ interface Hover {
 }
 
 const IDENT = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-const MAX_SCRAPS = 26;
+/** Столько кусков видно разом. Новый торопит самый старый, поэтому куча не растёт. */
+const MAX_SCRAPS = 6;
 /** Щель между афишами, как в шейдере стены. */
 const SEAM = 0.012;
 /** С какого расстояния до угла рука берёт всю стопку, метры. */
@@ -107,6 +106,8 @@ const GLUE = 0.27;
 const SWAP_TIME = 0.7;
 /** Через сколько листов прокрутка уже не ведёт каждый по отдельности, и за сколько секунд срывает пачку. */
 const FAR = 1.35;
+/** Сколько секунд качается недорванный лоскут. */
+const FLAP = 1;
 const LEAP_TIME = 0.62;
 /** Сколько клея остаётся на афише, которую только пригладили: свежую поливают вдвое щедрее. */
 const DAMP = 0.4;
@@ -192,8 +193,10 @@ export class World {
   private auto: { path: V2[]; t: number; time: number } | null = null;
   private readonly hanging: Rip[] = [];
   private readonly scraps: Scrap[] = [];
+  /** С каких листов прокрутка уже уронила свои клочья. Сами клочья к этому времени растаяли. */
+  private readonly dropped = new Set<number>();
   private readonly stubLift = new Array<number>(STUBS).fill(0);
-  private readonly stubScraps: { id: number; s: Scrap; left: number }[] = [];
+  private readonly stubScraps: { id: number; s: Scrap }[] = [];
   private order = 0;
   private readonly rowSheet = new Float32Array(MAX_SHEETS * 2);
   private readonly rowJit = new Float32Array(MAX_SHEETS * 4);
@@ -365,31 +368,7 @@ export class World {
       this.quad.draw();
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    for (const s of this.saved) this.restore(s);
-  }
-
-  private restore(s: SavedRip): void {
-    const above = s.a ?? [];
-    this.holes?.cutAll(s.s, s.p, above);
-    if (!s.h || !this.holes || !this.layout) return;
-    const first = s.p[0],
-      last = s.p.at(-1);
-    if (!first || !last) return;
-    const r = new Rip(
-      { sheet: s.s, above },
-      [first[0], first[1]],
-      s.h,
-      true,
-      this.holes,
-      this.layout.hw,
-      this.order++,
-    );
-    r.pts.push(...s.p.map((p): StrokePoint => [...p]));
-    r.front = [last[0], last[1]];
-    r.length = Math.hypot(last[0] - first[0], last[1] - first[1]);
-    r.phase = 'hanging';
-    r.th = 0.85;
-    this.hanging.push(r);
+    for (const s of this.saved) this.holes.cutAll(s.s, s.p, s.a ?? []);
   }
 
   /** Крупные листы, без которых первый кадр показать нельзя. */
@@ -552,6 +531,7 @@ export class World {
     this.leap = null;
     // Лист лёг целым. Остаток пути прокрутка ведёт как обычно или прыгает снова.
     this.stage = l.to + clamp(this.goal - l.to, 0, DWELL * 0.99);
+    if (this.rest) this.rest.from = this.stage;
     this.fetch();
   }
 
@@ -563,7 +543,13 @@ export class World {
     const n = Math.floor(this.goal),
       t = (this.goal - n - DWELL) / (1 - DWELL);
     if (this.rest || this.o.still || t <= 0) return true;
-    if (this.leap || this.yank || this.paste !== null) return false;
+    if (this.yank || this.paste !== null) return false;
+    if (this.leap) {
+      if (this.leap.to !== n) return false;
+      // Прыгнули и остановились: лист, на который прыгнули, целый, рвать его следом незачем.
+      this.rest = { at: this.goal, from: null, to: n + DWELL, t: 0 };
+      return true;
+    }
     const to = (this.way >= 0 ? t > 0.08 : t > 0.92) ? n + 1 : n + DWELL;
     this.rest = { at: this.goal, from: null, to, t: 0 };
     this.dirty = true;
@@ -600,11 +586,18 @@ export class World {
     for (let i = 0; i < BARE; i++) {
       if (i === LAST_YEAR) continue;
       const gone = stage > i + DWELL + (1 - DWELL) * 0.5;
-      const mine = this.scraps.filter((s) => s.auto === i);
-      if (gone && mine.length === 0) {
+      if (gone === this.dropped.has(i)) continue;
+      if (!gone) {
+        this.dropped.delete(i);
+        for (const s of this.scraps) if (s.auto === i) s.hurry(0.35);
+        continue;
+      }
+      this.dropped.add(i);
+      // Пришли сюда сразу или без движения: падать было нечему.
+      if (!instant) {
         const R = random(i * 71 + 5),
           n = i % 2 ? 1 : 2;
-        for (let k = 0; k < n; k++) {
+        for (let k = 0; k < n && this.loose < MAX_SCRAPS; k++) {
           const x = (R() * 1.5 - 0.75) * Math.min(l.hw, l.view),
             y = R() * 1.1 - 0.4,
             a = R() * 6.28,
@@ -615,14 +608,20 @@ export class World {
             r * (j === 3 ? 0.4 : 0.8 + R() * 0.4),
           ]);
           const data: ScrapData = { sheet: i, pts, hand: false, seed: i * 31 + k };
-          const roll: Roll | null = instant
-            ? null
-            : { T: [0, -1], c: y + 0.2, r: 0.1, th: 1.4, anchor: [0, 0], span: 0, ripple: 0 };
+          const roll: Roll = {
+            T: [0, -1],
+            c: y + 0.2,
+            r: 0.1,
+            th: 1.4,
+            anchor: [0, 0],
+            span: 0,
+            ripple: 0,
+          };
           const s = new Scrap(data, roll, GROUND, l.view, this.order++);
           s.auto = i;
           this.scraps.push(s);
         }
-      } else if (!gone && mine.length) for (const s of mine) s.fade = Math.min(s.fade, 0.99);
+      }
     }
   }
 
@@ -729,9 +728,7 @@ export class World {
     if (flap >= 0) {
       const r = this.hanging.splice(flap, 1)[0];
       if (r) {
-        this.saved = this.saved.filter(
-          (s) => !(s.h && s.p[0]?.[0] === r.pts[0]?.[0] && s.p[0]?.[1] === r.pts[0]?.[1]),
-        );
+        this.forget(r);
         r.resume(q);
         this.rip = r;
         return true;
@@ -840,7 +837,25 @@ export class World {
       }
       this.part(r);
     }
-    for (const f of this.hanging) f.update(dt, this.time);
+    for (const f of [...this.hanging]) {
+      f.update(dt, this.time);
+      if (f.hung < FLAP) continue;
+      // Надорвали и бросили: лоскут недолго качается и отваливается сам, иначе он закрывал бы слова.
+      this.hanging.splice(this.hanging.indexOf(f), 1);
+      this.forget(f);
+      f.shed();
+      if (this.shows(f)) this.fall(f);
+      else {
+        this.saved.push({ s: f.target.sheet, p: f.pts.map(round), a: f.target.above });
+        this.o.events.onChange();
+      }
+    }
+  }
+  /** Лоскут взяли в руку, или он отвалился: записи о нём как о висящем больше нет. */
+  private forget(r: Rip): void {
+    this.saved = this.saved.filter(
+      (s) => !(s.p[0]?.[0] === r.pts[0]?.[0] && s.p[0]?.[1] === r.pts[0]?.[1]),
+    );
   }
   /** Рука ушла: кусок либо улетает, либо остаётся висеть лоскутом. */
   private part(r: Rip): void {
@@ -852,7 +867,6 @@ export class World {
         s: r.target.sheet,
         p: r.pts.map(round),
         a: r.target.above,
-        h: [...r.T],
       });
       this.rip = null;
       this.o.events.onChange();
@@ -938,34 +952,41 @@ export class World {
       seed: Math.floor(R() * 9e4),
     };
     const at = x * T[0] + v * T[1];
-    this.scraps.push(
-      new Scrap(
-        data,
-        { T, c: at + 0.1, r: 0.1, th: 1.3, anchor: [0, 0], span: 0, ripple: 0 },
-        GROUND,
-        l.view,
-        this.order++,
-        [T[0] * 2, T[1] * 1.4],
-      ),
-    );
+    // В билет попадут все клочки, а в воздухе хватит и нескольких.
+    if (this.loose < MAX_SCRAPS)
+      this.scraps.push(
+        new Scrap(
+          data,
+          { T, c: at + 0.1, r: 0.1, th: 1.3, anchor: [0, 0], span: 0, ripple: 0 },
+          GROUND,
+          l.view,
+          this.order++,
+          [T[0] * 2, T[1] * 1.4],
+        ),
+      );
     this.trophies.push(data);
-    this.trim();
     if (layer % 2 === 0) this.o.events.onSnap();
   }
 
-  private trim(): void {
-    while (this.scraps.length > MAX_SCRAPS) {
-      const i = this.scraps.findIndex((q) => q.rest);
-      if (i < 0) break;
-      this.scraps.splice(i, 1);
-    }
+  /** Сколько клочьев сейчас на виду. Большие листы не в счёт: они пролетают мимо за полсекунды. */
+  private get loose(): number {
+    return this.scraps.filter((s) => !s.whole && !s.hurried).length;
+  }
+
+  /** Всё сорванное, что ещё на экране: клочья, корешки и недорванные лоскуты. */
+  get litter(): number {
+    return this.scraps.length + this.stubScraps.length + this.hanging.length;
   }
 
   private detach(r: Rip): void {
-    const l = this.layout;
     this.rip = null;
     this.auto = null;
     this.o.events.onSpeed(0);
+    this.fall(r);
+  }
+  /** Кусок отделился: летит вниз, лежит недолго и тает. */
+  private fall(r: Rip): void {
+    const l = this.layout;
     if (!l) return;
     const data: ScrapData = {
       sheet: r.target.sheet,
@@ -973,30 +994,19 @@ export class World {
       hand: true,
       seed: (this.order * 977) % 99991,
     };
-    const s = new Scrap(data, this.o.still ? null : r.roll(), GROUND, l.view, this.order++, [
+    const s = new Scrap(data, r.roll(), GROUND, l.view, this.order++, [
       r.T[0] * r.speed,
       r.T[1] * r.speed,
     ]);
     s.prev = r.prev;
+    if (this.o.still) s.hush();
     this.scraps.push(s);
-    this.trim();
+    if (this.loose > MAX_SCRAPS) this.scraps.find((q) => !q.whole && !q.hurried)?.hurry(0.45);
     this.saved.push({ s: data.sheet, p: data.pts, a: r.target.above });
     this.o.events.onDetach(data);
     this.o.events.onChange();
   }
 
-  /** Обрывки прошлых визитов уже лежат на тротуаре. */
-  layScraps(list: readonly ScrapData[]): void {
-    const l = this.layout;
-    if (!l) return;
-    for (const d of list.slice(-16))
-      this.scraps.push(new Scrap(d, null, GROUND, l.view, this.order++));
-    this.dirty = true;
-  }
-  sweep(): void {
-    for (const s of this.scraps) if (s.auto < 0) s.fade = Math.min(s.fade, 0.99);
-    this.dirty = true;
-  }
   /** Расклейщик проходит ещё раз: все дыры закрыты. */
   repaste(): void {
     this.holes?.clear();
@@ -1023,14 +1033,9 @@ export class World {
         hand: false,
         seed: drop + 90,
       };
-      const s = new Scrap(
-        data,
-        this.o.still ? null : this.stubRoll(drop, 0.9),
-        GROUND,
-        l.view,
-        this.order++,
-      );
-      this.stubScraps.push({ id: drop, s, left: 1.5 });
+      const s = new Scrap(data, this.stubRoll(drop, 0.9), GROUND, l.view, this.order++);
+      if (this.o.still) s.hush();
+      this.stubScraps.push({ id: drop, s });
     }
     this.stubs = mask;
     this.dirty = true;
@@ -1139,21 +1144,17 @@ export class World {
     this.stepYank(dt);
     // Сначала рука, потом сеть: если в этом кадре резали дыру, афиша подождёт следующего.
     const filling = this.posters.step(dt, this.holes?.yields() ?? true);
-    let flying = false;
+    let flying = false,
+      melting = false;
     for (const s of [...this.scraps, ...this.stubScraps.map((q) => q.s)]) {
       const was = s.rest;
       s.step(dt);
       if (!was && s.rest) this.o.events.onLand();
-      if (s.fade < 1) s.fade -= dt * 4;
-      flying ||= !s.rest || s.fade < 1;
+      flying ||= !s.rest;
+      melting = true;
     }
     for (let i = this.scraps.length - 1; i >= 0; i--)
       if ((this.scraps[i]?.fade ?? 1) <= 0) this.scraps.splice(i, 1);
-    for (const q of this.stubScraps) {
-      q.left -= dt;
-      if (q.left < 0) q.s.fade = Math.min(q.s.fade, 0.99);
-      flying = true;
-    }
     for (let i = this.stubScraps.length - 1; i >= 0; i--)
       if ((this.stubScraps[i]?.s.fade ?? 1) <= 0) this.stubScraps.splice(i, 1);
     this.stubLift.forEach(
@@ -1187,7 +1188,8 @@ export class World {
       this.paste !== null ||
       this.gust !== null ||
       this.swap !== null;
-    const active = sticking || loud || filling || cutting || this.hover !== null || this.wet > 0;
+    const active =
+      sticking || loud || melting || filling || cutting || this.hover !== null || this.wet > 0;
     this.quiet = loud ? 0 : this.quiet + dt;
     // Наведение плотность не трогает. Полная возвращается после долгого покоя и ползёт, а не щёлкает.
     if (loud) this.density = Math.max(this.sharp, this.density - dt * 1.4);

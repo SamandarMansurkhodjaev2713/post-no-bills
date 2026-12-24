@@ -237,6 +237,73 @@ test('палец срывает всю стену за нижний угол, о
   expect(errors).toEqual([]);
 });
 
+test('сорванное недолго лежит и тает само, дыры остаются, кнопка рядом жива', async ({ page }) => {
+  const errors = watch(page);
+  await page.goto('./?nointro&hour=14');
+  const wait = await live(page);
+  const stage = page.locator('.stage'),
+    zone = page.locator('.grip'),
+    go = page.locator('.go');
+  const litter = async (): Promise<number> => Number(await stage.getAttribute('data-litter'));
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: wait });
+  const b = await zone.boundingBox();
+  if (!b) throw new Error('нет зоны');
+  await zone.evaluate((e) => (e.setPointerCapture = () => undefined));
+  const fire = (type: string, x: number, y: number): Promise<void> =>
+    zone.dispatchEvent(type, {
+      pointerId: 7,
+      pointerType: 'mouse',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: x,
+      clientY: y,
+      bubbles: true,
+    });
+  let most = 0;
+  for (const u of [0.2, 0.45, 0.7]) {
+    const x = b.x + b.width * u,
+      y = b.y + b.height * 0.3;
+    await fire('pointerdown', x, y);
+    for (let i = 1; i <= 8; i++) {
+      await fire('pointermove', x, y + (b.height * 0.5 * i) / 8);
+      await page.waitForTimeout(30);
+    }
+    await fire('pointerup', x, y + b.height * 0.5);
+    await expect.poll(litter, { timeout: wait }).toBeGreaterThan(0);
+    most = Math.max(most, await litter());
+    // Пока кусок падает и тает, кнопка сверху и живая.
+    expect(
+      await go.evaluate((e) => {
+        const r = e.getBoundingClientRect(),
+          hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return hit !== null && e.contains(hit);
+      }),
+    ).toBe(true);
+  }
+  expect(most).toBeLessThanOrEqual(6);
+  const start = Date.now();
+  await expect.poll(litter, { timeout: wait }).toBe(0);
+  // На машине без видеокарты время сцены идёт медленнее настоящего, там срок не меряем.
+  if (wait < 23_000) expect(Date.now() - start).toBeLessThan(4000);
+  const torn = (): Promise<number> =>
+    page.evaluate(
+      () =>
+        ['land', 'port'].flatMap(
+          (f) => JSON.parse(localStorage.getItem(`pnb:rips:${f}`) ?? '[]') as unknown[],
+        ).length,
+    );
+  expect(await torn()).toBeGreaterThan(0);
+  await go.click();
+  await expect(page).toHaveURL(/#tickets$/);
+  // Прошлые визиты мусора не оставляют: дыры на месте, а на тротуаре чисто.
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  expect(await torn()).toBeGreaterThan(0);
+  expect(await litter()).toBe(0);
+  expect(errors).toEqual([]);
+});
+
 for (const [width, height] of [
   [1440, 900],
   [1440, 780],
@@ -313,6 +380,14 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   await expect(page.locator('[data-k=one][data-n="1"]')).toBeFocused();
   await page.locator('[data-k=one][data-n="1"]').click();
   await page.locator('#day').selectOption('sat');
+  // Билет убрали и вернули: строка с днём на месте, и соседние кнопки не уехали из-под руки.
+  const plus = page.locator('.qty button').last(),
+    stood = await plus.evaluate((e) => e.getBoundingClientRect().top);
+  await page.locator('.qty button').first().click();
+  await expect(page.locator('#day')).toBeDisabled();
+  expect(await plus.evaluate((e) => e.getBoundingClientRect().top)).toBe(stood);
+  await page.locator('.qty button').nth(1).click();
+  await expect(page.locator('#day')).toHaveValue('sat');
   await page.locator('#name').fill('Mirre');
   await page.locator('#email').fill('mirre@');
   await pay.click();

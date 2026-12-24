@@ -40,6 +40,9 @@ const DRAG_FACE = G / (1.3 * 1.3);
 const DRAG_EDGE = 0.22;
 /** Дальше этого места лист уже за спиной у зрителя. */
 const PAST = 5.2;
+/** Сорванное не копится: секунду кусок виден целиком, потом за две с небольшим размокает и сходит на нет. */
+const SEEN = 1,
+  MELT = 2.1;
 
 export class Scrap {
   readonly center: V2;
@@ -58,6 +61,11 @@ export class Scrap {
   /** Листу из прокрутки говорят исчезнуть, когда лист вернулся на стену. */
   auto = -1;
   prev = -1;
+  private seen = SEEN;
+  private melt = MELT;
+  private gone = 0;
+  /** Его уже поторопили: место нужно следующему куску. */
+  hurried = false;
   /** Сорванная бумага сворачивается: внутри она ещё мокрая от клея. */
   private readonly curl: number;
   private readonly lie: Quat;
@@ -148,7 +156,27 @@ export class Scrap {
   }
   private readonly floor: number;
 
+  /** Уходит раньше срока, но всё равно плавно. */
+  hurry(time: number): void {
+    this.hurried = true;
+    this.seen = 0;
+    this.melt = Math.min(this.melt, time);
+  }
+  /** Без движения: кусок никуда не летит и мягко гаснет там, где его сорвали. */
+  hush(): void {
+    this.rest = true;
+    this.hurry(0.3);
+  }
+  private tire(dt: number): void {
+    if ((this.seen -= dt) > 0) return;
+    this.gone = Math.min(1, this.gone + dt / this.melt);
+    this.fade = 1 - smooth(0, 1, this.gone);
+    // Размокшая бумага теряет завиток и ложится на плитку.
+    if (this.rest && this.free >= 1) this.bend *= Math.exp(-1.5 * dt);
+  }
+
   step(dt: number): void {
+    if (!this.whole) this.tire(dt);
     if (this.rest) return;
     if (this.whole) {
       this.pass(dt);

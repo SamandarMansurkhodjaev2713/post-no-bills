@@ -88,6 +88,17 @@ ${kind === 'lost' ? `<base href="${HOME}">\n` : ''}${OPT_IN}
 <meta vite-ignore property="og:image" content="${r}cover.jpg">
 ${kind === 'lost' ? '<meta name="robots" content="noindex">' : `<link vite-ignore rel="alternate" hreflang="en" href="${r}${tail}"><link vite-ignore rel="alternate" hreflang="ru" href="${r}ru/${tail}">`}
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+${
+  // Первая афиша важнее скриптов: просим её раньше всего, свою для каждой формы окна.
+  kind === 'home'
+    ? ['port-s', 'land-s']
+        .map(
+          (f, i) =>
+            `<link vite-ignore rel="preload" as="image" type="image/webp" href="${r}posters/${T.lang}/${f}/hero.webp" media="${i ? 'not all and ' : ''}(max-aspect-ratio: 1/1)" fetchpriority="high">`,
+        )
+        .join('')
+    : ''
+}
 <link rel="preload" href="/fonts/league.woff2" as="font" type="font/woff2" crossorigin>
 ${T.lang === 'ru' ? '<link rel="preload" href="/fonts/xc-c.woff2" as="font" type="font/woff2" crossorigin>' : ''}
 <link rel="stylesheet" href="/src/styles/main.css">
@@ -173,7 +184,7 @@ ${leaf('map', 14, 'map', `<h2>${nb(T.map.title)}</h2><p>${nb(T.map.alt)}</p><ol>
 ${leaf('notes', 15, 'know', `<h2>${T.notes.title}</h2>${T.notes.items.map((n) => `<h3>${esc(n.head)}</h3><p>${nb(n.text).replace('access@postnobills.example', '<a href="mailto:access@postnobills.example">access@postnobills.example</a>')}</p>`).join('')}`, T)}
 <section class="leaf leaf--end" id="wall" data-sheet="16" data-print="bare" tabindex="-1"><div class="end"><p class="end__told">${nb(T.end.told)}</p><h2 class="vh">${T.end.ticketTitle}</h2><canvas class="end__ticket" width="1000" height="470" role="img" aria-label="${esc(T.form.doneAlt)}"></canvas><p class="end__cap" data-yours="${esc(T.end.ticketYours)}">${nb(T.end.ticketScroll)}</p></div></section>
 </main>
-<footer class="foot"><div class="foot__in"><p class="foot__big">${nb(T.end.crew)}</p><p class="foot__when">${T.hero.dates.replace(/ (?=\S+$)/, '&nbsp;')}<i>, </i><span>${T.hero.city}</span></p><p><a href="mailto:${T.end.mail}">${T.end.mail}</a></p><p><button type="button" class="line sweep" data-done="${esc(T.end.swept)}">${T.end.sweep}</button></p><p>${nb(T.end.demo)}</p><a class="stub" href="tickets/"><span>${T.nav.tickets}</span></a></div></footer>
+<footer class="foot"><div class="foot__in"><p class="foot__big">${nb(T.end.crew)}</p><p class="foot__when">${T.hero.dates.replace(/ (?=\S+$)/, '&nbsp;')}<i>, </i><span>${T.hero.city}</span></p><p><a href="mailto:${T.end.mail}">${T.end.mail}</a></p><p>${nb(T.end.demo)}</p><a class="stub" href="tickets/"><span>${T.nav.tickets}</span></a></div></footer>
 <div class="layers" id="layers" role="dialog" aria-modal="true" aria-label="${esc(T.nav.menu)}" hidden>
 <canvas aria-hidden="true"></canvas>
 <ul>${years.map((y, i) => `<li style="--i:${i};--c:${palette[i] ?? '#fff'}" class="${[0, 5, 8].includes(i) ? 'dark' : ''}"><a href="#${i ? `y${y}` : 'poster'}"><span>${y}</span></a></li>`).join('')}</ul>
@@ -200,7 +211,7 @@ function tickets(T: Content): string {
 <form novalidate data-name="${esc(F.errName)}" data-email="${esc(F.errEmail)}" data-qty="${esc(F.errQty)}" data-pay="${esc(F.errPay)}" data-need-qty="${esc(F.needQty)}" data-need-name="${esc(F.needName)}" data-need-email="${esc(F.needEmail)}" data-label="${esc(F.pay)}" data-busy="${esc(F.paying)}" data-one="${esc(F.oneShort)}" data-four="${esc(F.fourShort)}" data-invalid="${esc(F.invalid)}" data-dates="${esc(T.hero.dates)}">
 <h1>${F.title}</h1>
 <noscript><p class="note">${nb(F.noscript)}</p></noscript>
-<fieldset class="row"><legend>${nb(F.one)}</legend>${qty('one', F.oneLess, F.oneMore)}<div class="which" hidden><label for="day">${F.day}</label><select id="day">${T.programme.days.map((d) => `<option value="${d.id}">${esc(d.full)}</option>`).join('')}</select></div></fieldset>
+<fieldset class="row"><legend>${nb(F.one)}</legend>${qty('one', F.oneLess, F.oneMore)}<div class="which"><label for="day">${F.day}</label><select id="day" disabled>${T.programme.days.map((d) => `<option value="${d.id}">${esc(d.full)}</option>`).join('')}</select></div></fieldset>
 <fieldset class="row"><legend>${nb(F.four)}</legend>${qty('four', F.fourLess, F.fourMore)}<p class="note">${nb(F.save)}</p></fieldset>
 ${err('e-qty')}
 <p class="field"><label for="name">${F.name}</label><input id="name" name="name" autocomplete="name" required aria-describedby="e-name"></p>${err('e-name')}

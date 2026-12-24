@@ -38,6 +38,8 @@ export class Rip {
   private readonly seed: number;
   private finish = 0;
   private flung = 0;
+  /** Сколько секунд лоскут висит без руки. */
+  hung = 0;
 
   constructor(
     readonly target: RipTarget,
@@ -139,6 +141,7 @@ export class Rip {
       this.th = chase(this.th, goal, this.phase === 'spring' ? 9 : 5, dt);
       this.lift = chase(this.lift, 0, 6, dt);
       if (Math.abs(this.th - goal) < 0.03) this.phase = 'hanging';
+      this.hung += dt;
     }
   }
 
@@ -213,7 +216,14 @@ export class Rip {
     } else this.phase = 'spring';
   }
 
+  /** Кусок отпускают, какой есть, даже если он маленький. */
+  shed(): void {
+    this.open();
+    this.phase = 'loose';
+  }
+
   resume(finger: V2): void {
+    this.hung = 0;
     this.finger = finger;
     this.phase = 'held';
     this.broken = this.length > 0.02;

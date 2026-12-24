@@ -301,10 +301,8 @@ export const en: Content = {
     ticketYours: 'The scraps on top are yours. Nobody else has this ticket.',
     ticketScroll:
       'Pieced together from what came off on the way down. Tear the wall by hand and it will be yours alone.',
-    crew: 'Eleven people, one van, a lot of buckets.',
+    crew: 'Eleven people, one\u00a0van, a\u00a0lot of\u00a0buckets.',
     mail: 'hello@postnobills.example',
-    sweep: 'Sweep up your scraps',
-    swept: 'Pavement’s clean.',
     demo: 'A demo festival. The dates and the acts are invented.',
     stencil: 'Post No Bills',
   },

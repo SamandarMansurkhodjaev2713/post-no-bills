@@ -843,6 +843,13 @@ float strip(vec2 q){
   return best;
 }
 
+/** Бумага размокает: сперва редеет, потом расползается по волокнам. */
+float melt(vec2 q){
+  if (uFade >= 1.) return 1.;
+  float n = fbm(q * 9. + uMine.x) * .7 + n1(q * 70.) * .3;
+  return mix(uFade, 1., .2) * smoothstep(n - .22, n + .16, uFade * 1.3) * smoothstep(0., .14, uFade);
+}
+
 void main(){
   vec2 q0 = vQ;
   float k = 0.;
@@ -927,7 +934,7 @@ void main(){
   if (uFly < .5) shade = mix(.62, 1., smoothstep(-.1, .16, vP.z + .02)) ;
   float st = uLight.w > .5 ? 0. : street(vP.xy) * .55;
   vec3 col = lit(toLin(c), n, vP, st, gloss, .34 + uThin);
-  o = vec4(toOut(col * mix(1., shade, front ? .0 : .65)), alpha * uFade);
+  o = vec4(toOut(col * mix(1., shade, front ? .0 : .65)), alpha * melt(q));
 }
 `;
 

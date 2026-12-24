@@ -222,7 +222,6 @@ async function start(): Promise<void> {
     }
     world.setLayout(l, devicePixelRatio);
     if (fresh) {
-      world.layScraps(load(`pnb:scraps:${shape()}`, []));
       torn();
       staleTicket = true;
       void sticker();
@@ -322,6 +321,9 @@ async function start(): Promise<void> {
     // Пока лист меню едет, стена под ним замерла: весь кадр достаётся ему. Разве что место под ним сменилось.
     const busy = peeling && !moved ? true : world.frame(dt) || peeling || tilting;
     moved = false;
+    // Сколько сорванного ещё не растаяло. По этому числу тест видит, что стена чистая.
+    const litter = String(world.litter);
+    if (stage.dataset.litter !== litter) stage.dataset.litter = litter;
     root.classList.toggle('calm', world.calm && world.sheet < 13 && (!paste || paste.hung));
     // Подсказка нужна дважды: на первой афише и когда программа кончилась и пошли прошлые годы.
     root.classList.toggle(
@@ -602,14 +604,6 @@ async function start(): Promise<void> {
     still,
   );
   setTimeout(() => tongue.prepare(), 4000);
-  const sweep = $<HTMLButtonElement>('.sweep');
-  sweep.addEventListener('click', () => {
-    world.sweep();
-    save(`pnb:scraps:${shape()}`, []);
-    sweep.textContent = sweep.dataset.done ?? '';
-    say.textContent = sweep.dataset.done ?? '';
-    stir();
-  });
 }
 
 /**

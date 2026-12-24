@@ -109,6 +109,9 @@ button {
   padding: 0;
   cursor: pointer;
 }
+a[href] {
+  cursor: pointer;
+}
 canvas,
 img {
   display: block;
@@ -683,14 +686,15 @@ html:not(.gl) .bar {
 }
 .grip__hint {
   position: absolute;
-  right: 130px;
+  /* Левее кнопки звука, как бы близко к ней ни кончалась афиша. */
+  right: max(130px, 272px - (100vw - var(--h) * var(--a)) / 2);
   /* На доске над афишей: имён подсказка не закрывает. */
   top: -47px;
   padding: 8px 14px;
   background: var(--ink);
   color: var(--paper);
   font:
-    26px/1.05 League,
+    clamp(19px, 2vw, 26px) / 1.05 League,
     Impact,
     sans-serif;
   transform: rotate(3deg);
@@ -1113,7 +1117,7 @@ html:not(.gl) .mine {
   content: '';
   position: absolute;
   z-index: -1;
-  right: -19vw;
+  right: calc(12vw - min(36vw, 580px));
   top: calc(60px - min(18vw, 290px));
   width: min(36vw, 580px);
   aspect-ratio: 1;
@@ -1131,6 +1135,8 @@ html:not(.gl) .mine {
   color: #1b3fce;
   mix-blend-mode: multiply;
   text-wrap: balance;
+  /* Справа место круга: слова на красное не заходят. */
+  max-width: calc(100% - 12vw - 16px);
 }
 .foot__when {
   grid-column: 1;
@@ -1150,9 +1156,14 @@ html:not(.gl) .mine {
   grid-row: 2;
   margin-top: 14px;
 }
+.foot__in > p:nth-of-type(4) {
+  grid-row: 3;
+  max-width: calc(100% - 12vw - 16px);
+  text-wrap: balance;
+}
 .foot .stub {
   grid-column: 1;
-  grid-row: 3 / span 2;
+  grid-row: 3;
   justify-self: start;
   margin-top: 18px;
 }
@@ -1232,15 +1243,13 @@ html:not(.gl) .end__ticket {
   margin: 20px 0;
 }
 html:not(.js) .end__ticket,
-html:not(.js) .end__cap,
-html:not(.js) .sweep {
+html:not(.js) .end__cap {
   display: none;
 }
 /* Угла со «Слоями» здесь нет, и место под него шапке не нужно. */
 html:not(.gl) .home .lang {
   margin-right: 14px;
 }
-html:not(.gl) .sweep,
 html:not(.gl) .corner {
   display: none;
 }
@@ -1738,6 +1747,19 @@ input:not([type='checkbox'], [type='radio']) {
 }
 select {
   cursor: pointer;
+  /* Safari рисует свой список низким и глянцевым. Стрелка своя, высота как у соседних полей. */
+  appearance: none;
+  padding-right: 40px;
+  background: #fff
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 9'%3E%3Cpath d='m1 1 6 6 6-6' fill='none' stroke='%231b1712' stroke-width='2.4'/%3E%3C/svg%3E")
+    right 14px center / 14px 9px no-repeat;
+}
+select:disabled {
+  cursor: default;
+  color: inherit;
+  opacity: 1;
+  background-color: transparent;
+  border-style: dashed;
 }
 .field {
   margin-top: 18px;
@@ -1993,7 +2015,7 @@ summary {
   /* Последний лист в рост экрана: дата крупно, билет там же, где он был под стеной. */
   .foot__in {
     grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto 1fr auto auto;
+    grid-template-rows: auto auto 1fr auto auto;
     gap: 14px;
     min-height: calc(100svh - 84px - 28px - var(--sab));
   }
@@ -2025,6 +2047,7 @@ summary {
     min-height: 56px;
   }
   .foot__big {
+    max-width: none;
     font-size: min(18.4vw, 8.1svh, 118px);
     line-height: 0.94;
   }
@@ -2037,7 +2060,7 @@ summary {
   .foot__in::before {
     right: -30px;
     top: auto;
-    bottom: min(40.2svh, 339px);
+    bottom: min(28.6svh, 241px);
     width: min(35vw, 16svh);
   }
   .slip form,

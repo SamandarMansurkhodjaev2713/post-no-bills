@@ -87,8 +87,6 @@ export interface Content {
     | 'ticketScroll'
     | 'crew'
     | 'mail'
-    | 'sweep'
-    | 'swept'
     | 'demo'
     | 'stencil',
     string
