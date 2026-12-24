@@ -131,7 +131,7 @@ ${langLink('home', T)}
 <div class="stage" aria-hidden="true"><div class="frame">${picture('hero', T, true)}</div><div class="frame frame--old">${picture('bare', T, true)}</div><canvas></canvas></div>
 <div class="over" role="region" aria-label="${esc(T.nav.wall)}">
 <i class="edge" aria-hidden="true"></i><i class="edge edge--r" aria-hidden="true"></i>
-<button type="button" class="grip"><span class="grip__hint" data-touch="${esc(T.hero.hintTouch)}">${T.hero.hint}</span><span class="vh">${T.tear.strip}</span></button>
+<button type="button" class="grip" aria-label="${esc(`${T.hero.hint}. ${T.tear.strip}`)}" data-touch="${esc(`${T.hero.hintTouch}. ${T.tear.strip}`)}"><span class="grip__hint" data-touch="${esc(T.hero.hintTouch)}">${T.hero.hint}</span></button>
 <div class="tabs" role="group" aria-label="${esc(T.tickets.group)}">${stubs}</div>
 <button type="button" class="again" hidden>${T.tear.repaste}</button>
 <a class="stub go" href="#tickets"><span>${T.nav.tickets}</span></a>
@@ -149,7 +149,7 @@ ${leaf('map', 14, 'map', `<h2>${nb(T.map.title)}</h2><p>${nb(T.map.alt)}</p><ol>
 ${leaf('notes', 15, 'know', `<h2>${T.notes.title}</h2>${T.notes.items.map((n) => `<h3>${esc(n.head)}</h3><p>${nb(n.text).replace('access@postnobills.example', '<a href="mailto:access@postnobills.example">access@postnobills.example</a>')}</p>`).join('')}`, T)}
 <section class="leaf leaf--end" id="wall" data-sheet="16" tabindex="-1"><div class="end"><p class="end__told">${nb(T.end.told)}</p><h2 class="vh">${T.end.ticketTitle}</h2><canvas class="end__ticket" width="1000" height="470" role="img" aria-label="${esc(T.form.doneAlt)}"></canvas><p class="end__cap" data-yours="${esc(T.end.ticketYours)}">${nb(T.end.ticketScroll)}</p></div></section>
 </main>
-<footer class="foot"><div class="foot__in"><p class="foot__big">${nb(T.end.crew)}</p><p><a href="mailto:${T.end.mail}">${T.end.mail}</a></p><p><button type="button" class="line sweep" data-done="${esc(T.end.swept)}">${T.end.sweep}</button></p><p>${nb(T.end.demo)}</p><a class="stub" href="tickets/"><span>${T.nav.tickets}</span></a></div></footer>
+<footer class="foot"><div class="foot__in"><p class="foot__big">${nb(T.end.crew)}</p><p class="foot__when">${T.hero.dates.replace(/ (?=\S+$)/, '&nbsp;')}<i>, </i><span>${T.hero.city}</span></p><p><a href="mailto:${T.end.mail}">${T.end.mail}</a></p><p><button type="button" class="line sweep" data-done="${esc(T.end.swept)}">${T.end.sweep}</button></p><p>${nb(T.end.demo)}</p><a class="stub" href="tickets/"><span>${T.nav.tickets}</span></a></div></footer>
 <div class="layers" id="layers" role="dialog" aria-modal="true" aria-label="${esc(T.nav.menu)}" hidden>
 <canvas aria-hidden="true"></canvas>
 <ul>${years.map((y, i) => `<li style="--i:${i};--c:${palette[i] ?? '#fff'}" class="${[0, 5, 8].includes(i) ? 'dark' : ''}"><a href="#${i ? `y${y}` : 'poster'}"><span>${y}</span></a></li>`).join('')}</ul>

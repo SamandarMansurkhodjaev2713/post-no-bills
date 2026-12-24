@@ -262,11 +262,32 @@ async function start(): Promise<void> {
     last = 0;
     stir();
   });
+  // Палец на экране ещё ведёт лист. Отпустил или замер с колесом, лист доходит сам.
+  let pause = 0,
+    touching = false;
+  const settleSoon = (): void => {
+    clearTimeout(pause);
+    pause = window.setTimeout(() => {
+      if (touching) return;
+      world.layDown();
+      stir();
+    }, 260);
+  };
+  for (const e of ['touchstart', 'touchend', 'touchcancel'] as const)
+    addEventListener(
+      e,
+      (t) => {
+        touching = t.touches.length > 0;
+        if (!touching) settleSoon();
+      },
+      { passive: true },
+    );
   addEventListener(
     'scroll',
     () => {
       world.setStage(stageNow());
       if (paste) endIntro();
+      settleSoon();
       stir();
     },
     { passive: true },
@@ -304,7 +325,7 @@ async function start(): Promise<void> {
   await breath();
   world.rehearse();
   await breath();
-  world.warm();
+  await world.warm();
   root.classList.add('live');
   // Пока грузилось, человек мог уже уйти вниз: тогда клеить у него за спиной незачем.
   if (intro && scrollY > 8) root.classList.remove('first');
@@ -406,6 +427,7 @@ async function start(): Promise<void> {
     if (!matchMedia('(pointer: coarse)').matches) return;
     const hint = $<HTMLElement>('.grip__hint');
     hint.textContent = hint.dataset.touch ?? '';
+    grip.setAttribute('aria-label', grip.dataset.touch ?? '');
   };
   touchHint();
 

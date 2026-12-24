@@ -159,6 +159,45 @@ test('палец срывает всю стену за нижний угол, о
   expect(errors).toEqual([]);
 });
 
+for (const [width, height] of [
+  [1440, 900],
+  [1440, 780],
+  [1280, 720],
+] as const)
+  test(`настоящая мышь берёт угол афиши, окно ${String(width)}×${String(height)}`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, 'только мышь');
+    await page.setViewportSize({ width, height });
+    await page.goto('./?nointro&hour=14');
+    await live(page);
+    await expect(page.locator('html')).toHaveClass(/calm/);
+    // Веер угла раскрылся под мышью и не должен накрыть ни афишу, ни язык.
+    await page.locator('.corner').hover();
+    await page.waitForTimeout(500);
+    const under = (sel: string, u: number, v: number): Promise<boolean> =>
+      page.locator(sel).evaluate(
+        (e, [u, v]) => {
+          const r = e.getBoundingClientRect(),
+            hit = document.elementFromPoint(r.x + r.width * u, r.y + r.height * v);
+          return hit !== null && (hit === e || e.contains(hit));
+        },
+        [u, v] as const,
+      );
+    expect(await under('.bar .lang', 0.5, 0.5)).toBe(true);
+    expect(await under('.grip', 0.96, 0.05)).toBe(true);
+    const b = await page.locator('.grip').boundingBox();
+    if (!b) throw new Error('нет угла');
+    const x = b.x + b.width - 10,
+      y = b.y + 10;
+    await page.mouse.move(x, y, { steps: 6 });
+    await page.mouse.down();
+    for (let i = 1; i <= 30; i++) await page.mouse.move(x - i * 34, y + i * 8);
+    await page.mouse.up();
+    await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
+  });
+
 test('клавиатурой: сорвать лист, оторвать корешок, дойти до кассы', async ({ page }) => {
   const errors = watch(page);
   await page.goto('./?nointro&hour=14');

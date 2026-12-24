@@ -7,6 +7,7 @@ import {
   loadBitmap,
   noiseTexture,
   Program,
+  settled,
   tileTexture,
   type Uniform,
 } from '../gl/gl.ts';
@@ -161,6 +162,9 @@ export class World {
   private beckon = 0;
 
   private goal = 0;
+  /** Куда лист ложится сам, пока прокрутка стоит. */
+  private rest: { at: number; from: number | null; to: number; t: number } | null = null;
+  private way = 1;
   private stage = 0;
   private cross = { from: 0, to: 0, t: 1 };
   private eye: V2 = [0, 0.3];
@@ -444,7 +448,16 @@ export class World {
 
   /** Место в пути: целая часть это лист, дробная это доля его секции. */
   setStage(s: number, jump = false): void {
+    const was = this.goal,
+      rest = this.rest;
     this.goal = clamp(s, 0, BARE);
+    if (this.goal !== was) this.way = Math.sign(this.goal - was);
+    // Лист уже лёг сам. Прокрутка снова берёт его, когда догонит или повернёт назад.
+    if (rest) {
+      const side = Math.sign(rest.to - rest.at);
+      if (jump || (this.goal - rest.to) * side >= 0 || (this.goal - rest.at) * side < -0.015)
+        this.rest = null;
+    }
     const near = Math.floor(this.goal);
     if (near !== this.near) {
       this.near = near;
@@ -455,6 +468,15 @@ export class World {
       this.cross.t = 1;
       this.syncAuto(true);
     }
+    this.dirty = true;
+  }
+  /** Прокрутка замерла на полпути. Полуоторванный лист выглядит поломкой, поэтому доводим его сами. */
+  layDown(): void {
+    const n = Math.floor(this.goal),
+      t = (this.goal - n - DWELL) / (1 - DWELL);
+    if (this.rest || this.o.still || this.yank || this.paste !== null || t <= 0) return;
+    const to = (this.way >= 0 ? t > 0.08 : t > 0.92) ? n + 1 : n + DWELL;
+    this.rest = { at: this.goal, from: null, to, t: 0 };
     this.dirty = true;
   }
   get sheet(): number {
@@ -470,7 +492,7 @@ export class World {
       this.paste === null &&
       this.gust === null &&
       this.yank === null &&
-      Math.abs(this.goal - this.stage) < 0.4
+      Math.abs((this.rest?.to ?? this.goal) - this.stage) < 0.4
     );
   }
 
@@ -937,7 +959,7 @@ export class World {
   }
 
   /** Драйвер собирает шейдеры для каждого способа смешивания отдельно. Делаем это до первого движения, в одном пикселе. */
-  warm(): void {
+  async warm(): Promise<void> {
     const { gl } = this,
       was = this.paste;
     gl.enable(gl.SCISSOR_TEST);
@@ -951,6 +973,7 @@ export class World {
     this.board?.spoil();
     this.ragsFor = '';
     this.dirty = true;
+    await settled(gl);
   }
 
   rehearse(): void {
@@ -977,15 +1000,25 @@ export class World {
       if (to !== this.cross.to) this.cross = { from: this.cross.to, to, t: 0 };
       this.cross.t = Math.min(1, this.cross.t + dt / 0.2);
       this.stage = this.cross.to;
+    } else if (this.rest && this.rest.from !== null) {
+      const r = this.rest,
+        at = this.rest.from;
+      r.t = Math.min(1, r.t + dt / (0.35 + Math.abs(r.to - at) * 0.8));
+      this.stage = lerp(at, r.to, ease(r.t));
     } else {
       const gap = this.goal - this.stage;
       const next = chase(this.stage, this.goal, 9, dt),
         cap = Math.max(1.3, Math.abs(gap) * 1.6) * dt * 2.4;
       this.stage += clamp(next - this.stage, -cap, cap);
       if (Math.abs(this.goal - this.stage) < 1e-4) this.stage = this.goal;
+      // Сначала догоняем прокрутку, и только потом лист доходит сам.
+      if (this.rest && Math.abs(this.goal - this.stage) < 0.02) this.rest.from = this.stage;
     }
     this.syncAuto(still);
-    const moving = Math.abs(this.stage - from) > 1e-5 || this.cross.t < 1;
+    const moving =
+      Math.abs(this.stage - from) > 1e-5 ||
+      this.cross.t < 1 ||
+      (this.rest !== null && this.rest.t < 1);
     this.stepHover(dt);
     this.stepRip(dt);
     this.stepYank(dt);

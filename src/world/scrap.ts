@@ -93,12 +93,15 @@ export class Scrap {
     );
     this.spot = [
       clamp(this.center[0] + (R() - 0.5) * 0.7, -half + 0.12, half - 0.12),
-      0.1 + R() * 0.42,
+      // На узкой стене афиша кончается у самого тротуара: бумага ложится подальше от неё.
+      half < 0.75 ? 0.34 + R() * 0.26 : 0.1 + R() * 0.42,
     ];
     this.bend = (0.6 + R() * 1.6) * (R() < 0.5 ? -1 : 1);
     this.bendDir = R() * 3.14;
     this.twist = (R() - 0.5) * 3;
     this.curl = clamp(1.7 / Math.max(this.rect[2], this.rect[3]), 1.1, 4.4) * (0.45 + R() * 0.75);
+    // На телефоне до нижней строки афиши рукой подать: крутой завиток её закроет.
+    if (half < 0.75) this.curl *= 0.45;
     this.floor = ground + 0.006 + (order % 40) * 0.0011;
     if (roll) {
       const { T, th } = roll,
@@ -216,7 +219,9 @@ export class Scrap {
     if (p[1] <= this.floor) {
       p[1] = this.floor;
       v[1] = 0;
-      if (Math.hypot(v[0], v[2]) < 0.05 && s < 0.4) this.rest = true;
+      // Кусок, вставший на ребро, ещё не лёг: он обязан завалиться плашмя.
+      const flat = Math.abs(quatMat(this.q)[7] ?? 0) > 0.992;
+      if (flat && Math.hypot(v[0], v[2]) < 0.05 && s < 0.4) this.rest = true;
     }
   }
 

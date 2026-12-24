@@ -132,6 +132,7 @@ img {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+  color: transparent;
 }
 .skip {
   position: fixed;
@@ -282,6 +283,19 @@ img {
   width: 120px;
   height: 84px;
   display: block;
+  pointer-events: none;
+}
+/* Нажимается ровно треугольник. Веер под рукой растёт, но не закрывает собой ни угол афиши, ни язык. */
+.corner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(-4% 0, 100% 0, 100% 104%);
+  pointer-events: auto;
+}
+.corner__fan,
+.corner__fan i {
+  pointer-events: none;
 }
 .corner__fan {
   position: absolute;
@@ -742,7 +756,7 @@ html:not(.gl) .bar {
   font-weight: 650;
   text-decoration: underline;
   text-decoration-thickness: 2px;
-  text-underline-offset: 5px;
+  text-underline-offset: 7px;
   transition:
     text-underline-offset 0.2s var(--give),
     text-decoration-thickness 0.2s;
@@ -965,9 +979,23 @@ html:not(.gl) .bar {
   grid-row: span 3;
   text-wrap: balance;
 }
+.foot__when {
+  grid-column: 1;
+  font:
+    clamp(26px, 2.9vw, 42px)/1.05 League,
+    Impact,
+    sans-serif;
+  margin-top: 18px;
+}
+.foot__when i {
+  font-style: normal;
+}
+.foot__in > p:not([class]) {
+  grid-column: 2;
+}
 .foot .stub {
   justify-self: start;
-  margin-top: 26px;
+  margin-top: 18px;
 }
 .foot a:not(.stub) {
   font:
@@ -1351,7 +1379,7 @@ html:not(.gl) .corner {
 .slip h1,
 .done h2 {
   font:
-    clamp(48px, 9vw, 74px)/0.95 League,
+    clamp(48px, 9vw, 68px)/0.95 League,
     Impact,
     sans-serif;
   margin-bottom: 18px;
@@ -1637,19 +1665,46 @@ summary {
     bottom: calc(var(--kerb) + 16px);
     font-size: 17px;
   }
+  /* Последний лист в рост экрана: дата крупно, билет там же, где он был под стеной. */
   .foot__in {
     grid-template-columns: 1fr;
-    gap: 22px;
+    grid-template-rows: auto auto auto 1fr auto auto;
+    gap: 14px;
+    min-height: calc(100svh - 84px - 28px - var(--sab));
+  }
+  .foot__when {
+    order: 1;
+    align-self: end;
+    margin: 0;
+    font-size: min(14.4vw, 7.4svh, 88px);
+    line-height: 0.95;
+  }
+  .foot__when span {
+    display: block;
+  }
+  .foot__when i {
+    display: none;
+  }
+  .foot__in > p:not([class]) {
+    grid-column: 1;
+  }
+  .foot__in > .stub {
+    order: 2;
+    justify-self: stretch;
+    margin: 0;
+  }
+  .foot__in > .stub span {
+    min-height: 56px;
   }
   .foot__big {
-    font-size: min(19.6vw, 8.8svh, 118px);
+    font-size: min(18.4vw, 8.1svh, 118px);
     line-height: 0.94;
     color: #1b3fce;
     mix-blend-mode: multiply;
   }
   /* Второй прогон краски, как на главной афише: красный круг растром под синими буквами. */
   .foot {
-    padding-top: 64px;
+    padding-top: 84px;
     overflow-x: clip;
   }
   .foot__in {
@@ -1751,6 +1806,47 @@ summary {
     top: 0;
   }
 }
+/* Окно ноутбука: вся квитанция вместе с кнопкой видна без прокрутки. */
+@media (min-width: 961px) and (max-height: 880px) {
+  .slip {
+    padding: 70px 0 32px;
+  }
+  .held {
+    top: 84px;
+  }
+  .slip form,
+  .done {
+    padding: 22px 30px 24px;
+  }
+  .slip h1,
+  .done h2 {
+    font-size: 58px;
+    margin-bottom: 10px;
+  }
+  .row {
+    padding: 7px 0;
+  }
+  .field {
+    margin-top: 9px;
+  }
+  .slip input:not([type='checkbox'], [type='radio']),
+  .slip select {
+    min-height: 48px;
+  }
+  .total {
+    margin: 14px 0 4px;
+    padding-top: 9px;
+  }
+  .total b {
+    font-size: 48px;
+  }
+  .stub--big {
+    margin: 8px 0 4px;
+  }
+  .stub--big span {
+    min-height: 60px;
+  }
+}
 /* Переход между страницами: старая сорвалась со стены, под ней новая. Включается в <head>. */
 ::view-transition-old(root) {
   z-index: 1;
@@ -1840,6 +1936,6 @@ summary {
     padding-bottom: calc(28px + var(--sab));
   }
   .foot__in {
-    gap: 18px;
+    gap: 8px;
   }
 }

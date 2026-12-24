@@ -12,6 +12,8 @@ export class Program {
     vert: string,
     frag: string,
   ) {
+    // Драйвер отвечает о готовности не блокируя страницу, только если попросить до сборки.
+    gl.getExtension('KHR_parallel_shader_compile');
     const p = gl.createProgram();
     for (const [type, src] of [
       [gl.VERTEX_SHADER, vert],
@@ -102,6 +104,17 @@ export async function compiled(
     await breath();
     p.finish();
   }
+}
+
+/** Ждёт, пока видеокарта разберёт всё, что ей уже отдали, но не дольше `limit` мс. */
+export async function settled(gl: WebGL2RenderingContext, limit = 700): Promise<void> {
+  const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0),
+    end = performance.now() + limit;
+  if (!mark) return;
+  gl.flush();
+  while (gl.getSyncParameter(mark, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() < end)
+    await new Promise((r) => setTimeout(r, 8));
+  gl.deleteSync(mark);
 }
 
 export class Grid {
