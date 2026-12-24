@@ -1,5 +1,5 @@
 import { breath } from '../breath.ts';
-import { STUBS, STUB_TOP, TICKET_RATIO, TICKET_SPOT } from '../content/geometry.ts';
+import { MINE_SPOT, STUBS, STUB_TOP, TICKET_RATIO, TICKET_SPOT } from '../content/geometry.ts';
 import {
   arrayTexture,
   compiled,
@@ -51,6 +51,8 @@ import { Rip, type RipTarget } from './rip.ts';
 import { Scrap, type Roll, type ScrapData } from './scrap.ts';
 import { layerOf, sheetOf, TUCK, Yank, YEARS } from './yank.ts';
 
+export { openGl } from '../gl/gl.ts';
+
 export interface SavedRip {
   s: number;
   p: StrokePoint[];
@@ -65,6 +67,8 @@ export interface WorldEvents {
   onSnap: () => void;
   onDetach: (scrap: ScrapData) => void;
   onLand: () => void;
+  /** На главную афишу начали клеить наклейку с именем. */
+  onStick: () => void;
   /** Сорвали всю стену: по куску от каждого года остаётся посетителю. */
   onYank: (pieces: readonly ScrapData[]) => void;
   /** Стена голая, пора клеить этот год. */
@@ -100,12 +104,16 @@ const AHEAD = [5, 6] as const;
 const YANKED = [0, ...AHEAD, 7, 12] as const;
 /** Доля интро, пока щётка идёт снизу вверх с клеем. Остальное время она гонит лист вниз. */
 const GLUE = 0.27;
-const SWAP_TIME = 0.82;
+const SWAP_TIME = 0.7;
+/** Через сколько листов прокрутка уже не ведёт каждый по отдельности, и за сколько секунд срывает пачку. */
+const FAR = 1.35;
+const LEAP_TIME = 0.62;
+/** Сколько клея остаётся на афише, которую только пригладили: свежую поливают вдвое щедрее. */
+const DAMP = 0.4;
 /** Ветер поддувает нижний край и отпускает: короткое интро при возврате. */
 const GUST = 0.24;
 
 export class World {
-  private readonly gl: WebGL2RenderingContext;
   private readonly programs: Record<
     'wall' | 'soft' | 'light' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
     Program
@@ -125,6 +133,7 @@ export class World {
   /** Какие листы сняты на карте клочьев. */
   private ragsFor = '';
   private near = -1;
+  private hint = -1;
   private left: WebGLTexture | null = null;
   private holes: Holes | null = null;
   private readonly shadowTex: WebGLTexture;
@@ -139,14 +148,18 @@ export class World {
   private dpr = 1;
   /** Плотность в движении, доля полной. Холст при этом размера не меняет: меняется только область, куда рисуем. */
   private sharp = 1;
+  /** Сколько спокойных отрезков нужно, чтобы снова поднять плотность. Растёт, если она не удержалась. */
+  private patience = 1;
   private density = 1;
   private quiet = 0;
   private film: Film | null = null;
   private board: Board | null = null;
   /** Как лежала бумага, когда стену под ней рисовали в последний раз. */
   private shown = {
+    mine: 0,
     swap: 0,
     glue: -9,
+    front: null as number | null,
     folds: [] as number[],
     hover: null as Hover | null,
     ticket: 0,
@@ -166,6 +179,11 @@ export class World {
   private rest: { at: number; from: number | null; to: number; t: number } | null = null;
   private way = 1;
   private stage = 0;
+  /**
+   * Цель далеко: листы между ней и нами не мелькают, их срывают одной пачкой. lo лежит сверху, hi открывается
+   * под ним, t это доля отрыва; назад тот же лист возвращается на место. to: какой лист останется на стене.
+   */
+  private leap: { lo: number; hi: number; to: number; t0: number; k: number } | null = null;
   private cross = { from: 0, to: 0, t: 1 };
   private eye: V2 = [0, 0.3];
   private pointer: V2 | null = null;
@@ -183,15 +201,22 @@ export class World {
   stubHover = -1;
   private ticketOn = 0;
   private hasTicket = false;
+  private mine: WebGLTexture | null = null;
+  private hasMine = false;
+  private mineOn = 0;
   private light: Light;
   private lightMode: LightMode = 'now';
   private lightTimer = 0;
   private time = 0;
   private dirty = true;
   private paste: number | null = null;
+  /** Афиша уже висит, щётка только приглаживает её: клеить с пустой стены не нужно. */
+  private hung = false;
   private gust: number | null = null;
   private swap: { sheet: number; slot: number; t: number; folder: string } | null = null;
   private wet = 0;
+  /** С какой сырости начали сохнуть. */
+  private soaked = 1;
   private walker = { x: -9, v: 0, wait: 5 };
   private car = { t: 1, wait: 4, dir: 1 };
   saved: SavedRip[] = [];
@@ -200,20 +225,9 @@ export class World {
 
   constructor(
     readonly canvas: HTMLCanvasElement,
+    private readonly gl: WebGL2RenderingContext,
     private readonly o: WorldOptions,
   ) {
-    const gl = canvas.getContext('webgl2', {
-      // Сглаживание и глубина живут в своём буфере кадра, второй раз холсту они не нужны.
-      antialias: false,
-      depth: false,
-      alpha: false,
-      powerPreference: 'high-performance',
-      // Процессор рисует эту стену по полсекунды на кадр. Лучше сразу отдать афиши картинками.
-      failIfMajorPerformanceCaveat: true,
-      stencil: false,
-    });
-    if (!gl) throw new Error('no webgl2');
-    this.gl = gl;
     this.programs = {
       wall: new Program(gl, PATCH_VERT, WALL_FRAG),
       soft: new Program(gl, QUAD_VERT, SOFT_FRAG),
@@ -404,7 +418,11 @@ export class World {
     this.settle();
     const sheet = this.sheet,
       folder = this.folder(lang),
-      slot = await this.posters.prepare(folder, sheet);
+      // Дольше секунды слова афишу не ждут: она проявится следом.
+      slot = await Promise.race([
+        this.posters.prepare(folder, sheet),
+        new Promise<number>((done) => setTimeout(done, 1000, -1)),
+      ]);
     await ready();
     if (slot < 0 || this.o.still || this.tearT() > 0) {
       this.swap = { sheet, slot, t: 1, folder };
@@ -412,11 +430,14 @@ export class World {
     } else this.swap = { sheet, slot, t: 0, folder };
     this.dirty = true;
   }
+  expectLang(lang: string): void {
+    this.posters.foresee(this.folder(lang), this.sheet);
+  }
   private settle(): void {
     if (!this.swap) return;
     this.posters.commit(this.swap.folder, this.swap.sheet);
     this.swap = null;
-    this.wet = 1;
+    this.soak(1);
     void this.posters.show(around(this.near)).then(() => this.loadRest());
   }
 
@@ -428,7 +449,10 @@ export class World {
     return this.light;
   }
   private relight(): void {
+    const was = this.light.pos;
     this.light = lightAt(this.lightMode, this.clock(), this.layout?.portrait ?? false);
+    // Тень под загнутым углом лежит в готовой стене. Солнце ушло заметно, стену пора переписать.
+    if (this.light.pos.some((v, i) => Math.abs(v - (was[i] ?? 0)) > 0.04)) this.board?.spoil();
     document.documentElement.dataset.light = this.light.night ? 'night' : 'day';
     this.dirty = true;
   }
@@ -436,11 +460,20 @@ export class World {
   setTicket(src: HTMLCanvasElement | { w: number; h: number; data: Uint8Array }): void {
     this.hasTicket = true;
     this.gl.deleteTexture(this.ticket);
-    this.ticket =
-      'data' in src
-        ? tileTexture(this.gl, new ImageData(new Uint8ClampedArray(src.data), src.w, src.h))
-        : tileTexture(this.gl, src);
-    this.board?.spoil();
+    this.ticket = tileTexture(this.gl, src);
+    // Переписать надо только место под билетом, а не всю стену.
+    this.shown.ticket = -1;
+    this.dirty = true;
+  }
+
+  /** Наклейка с именем. Клеим её, когда главная афиша висит целой и на неё смотрят. */
+  setMine(src: HTMLCanvasElement | null): void {
+    if (src) {
+      this.gl.deleteTexture(this.mine);
+      this.mine = tileTexture(this.gl, src);
+    }
+    this.hasMine = src !== null;
+    this.mineOn = 0;
     this.dirty = true;
   }
 
@@ -461,23 +494,83 @@ export class World {
     const near = Math.floor(this.goal);
     if (near !== this.near) {
       this.near = near;
-      void this.posters.show(around(near));
+      this.fetch();
     }
     if (jump) {
+      this.leap = null;
       this.stage = this.goal;
       this.cross.t = 1;
       this.syncAuto(true);
     }
     this.dirty = true;
   }
-  /** Прокрутка замерла на полпути. Полуоторванный лист выглядит поломкой, поэтому доводим его сами. */
-  layDown(): void {
+  /** Крупные афиши: соседи по пути или, на время прыжка, обе его стороны. */
+  private fetch(): void {
+    const here = this.sheet,
+      far = this.leap !== null || Math.abs(this.near - here) > 2;
+    this.hint = -1;
+    void this.posters.show(
+      far ? [...new Set([this.near, this.leap?.to ?? here, here])] : around(this.near),
+    );
+  }
+  /** Рука навелась на ссылку. Афишу, куда она ведёт, достаём заранее, чтобы та не проявлялась на глазах. */
+  expect(sheet: number): void {
+    if (this.leap || sheet === this.sheet || sheet === this.hint) return;
+    this.hint = sheet;
+    void this.posters.show(
+      [...new Set([this.sheet, sheet, this.sheet + 1])].filter((i) => i <= BARE),
+    );
+  }
+  /** Далеко ли цель и можно ли сорвать всё, что до неё, одним движением. */
+  private startLeap(): boolean {
+    const here = this.sheet,
+      to = Math.floor(this.goal),
+      t = this.tearT();
+    if (Math.abs(this.goal - this.stage) < FAR || Math.abs(to - here) < 2) return false;
+    const lo = Math.min(here, to),
+      hi = Math.max(here, to),
+      forward = to > here;
+    // Начатый лист рвём дальше с того же места. Остальные прыжки ждут, пока стена станет целой.
+    if (t > 0.02 && (!forward || this.glued(lo, hi) || lo === LAST_YEAR)) return false;
+    this.leap = { lo, hi, to, t0: forward ? t : 0, k: 0 };
+    this.fetch();
+    return true;
+  }
+  /** Билеты и всё после них клеят поверх старых лет, а не открывают под ними. */
+  private glued(lo: number, hi: number): boolean {
+    return lo <= LAST_YEAR && hi >= TICKETS && hi <= NOTES;
+  }
+  private leapT(): number {
+    const l = this.leap;
+    if (!l) return 0;
+    const e = ease(l.k);
+    return l.to === l.hi ? lerp(l.t0, 1, e) : 1 - e;
+  }
+  private stepLeap(l: NonNullable<World['leap']>, dt: number): void {
+    l.k = Math.min(1, l.k + dt / LEAP_TIME);
+    if (l.k < 1) return;
+    this.leap = null;
+    // Лист лёг целым. Остаток пути прокрутка ведёт как обычно или прыгает снова.
+    this.stage = l.to + clamp(this.goal - l.to, 0, DWELL * 0.99);
+    this.fetch();
+  }
+
+  /**
+   * Прокрутка замерла на полпути. Полуоторванный лист выглядит поломкой, поэтому доводим его сами.
+   * Ложь: стена сейчас занята прыжком или рывком, спросите чуть позже.
+   */
+  layDown(): boolean {
     const n = Math.floor(this.goal),
       t = (this.goal - n - DWELL) / (1 - DWELL);
-    if (this.rest || this.o.still || this.yank || this.paste !== null || t <= 0) return;
+    if (this.rest || this.o.still || t <= 0) return true;
+    if (this.leap || this.yank || this.paste !== null) return false;
     const to = (this.way >= 0 ? t > 0.08 : t > 0.92) ? n + 1 : n + DWELL;
     this.rest = { at: this.goal, from: null, to, t: 0 };
     this.dirty = true;
+    return true;
+  }
+  get night(): number {
+    return this.light.night;
   }
   get sheet(): number {
     return Math.floor(this.stage + 1e-4);
@@ -488,8 +581,9 @@ export class World {
   /** Лист висит спокойно, его можно трогать. */
   get calm(): boolean {
     return (
+      this.leap === null &&
       this.tearT() < 0.004 &&
-      this.paste === null &&
+      (this.paste === null || this.hung) &&
       this.gust === null &&
       this.yank === null &&
       Math.abs((this.rest?.to ?? this.goal) - this.stage) < 0.4
@@ -500,9 +594,12 @@ export class World {
   private syncAuto(instant: boolean): void {
     const l = this.layout;
     if (!l) return;
+    // Сорвали пачку: клочья сыплются от всех её листов разом, посередине рывка.
+    const leap = this.leap,
+      stage = leap && leap.k > 0.4 ? leap.to : this.stage;
     for (let i = 0; i < BARE; i++) {
       if (i === LAST_YEAR) continue;
-      const gone = this.stage > i + DWELL + (1 - DWELL) * 0.5;
+      const gone = stage > i + DWELL + (1 - DWELL) * 0.5;
       const mine = this.scraps.filter((s) => s.auto === i);
       if (gone && mine.length === 0) {
         const R = random(i * 71 + 5),
@@ -604,8 +701,8 @@ export class World {
 
   point(x: number, y: number): void {
     this.pointer = this.toWall(x, y);
-    if (this.yank) this.yank.finger = this.pointer;
-    if (this.rip && !this.auto) this.rip.finger = this.pointer;
+    if (this.yank?.phase === 'held') this.yank.finger = this.pointer;
+    if (this.rip?.phase === 'held' && !this.auto) this.rip.finger = this.pointer;
     this.dirty = true;
   }
   leave(): void {
@@ -616,6 +713,10 @@ export class World {
   /** true, если палец ухватил бумагу. */
   grab(x: number, y: number): boolean {
     if (!this.calm || !this.holes || !this.layout || this.auto) return false;
+    if (this.rip) {
+      this.rip.hurry();
+      this.part(this.rip);
+    }
     const q = this.toWall(x, y),
       { hw } = this.layout;
     // Мимо края на палец это всё ещё за край.
@@ -737,21 +838,25 @@ export class World {
         this.auto = null;
         r.release();
       }
-      if (r.phase === 'loose') this.detach(r);
-      else if (r.phase === 'spring' || r.phase === 'hanging') {
-        this.o.events.onSpeed(0);
-        this.hanging.push(r);
-        this.saved.push({
-          s: r.target.sheet,
-          p: r.pts.map(round),
-          a: r.target.above,
-          h: [...r.T],
-        });
-        this.rip = null;
-        this.o.events.onChange();
-      }
+      this.part(r);
     }
     for (const f of this.hanging) f.update(dt, this.time);
+  }
+  /** Рука ушла: кусок либо улетает, либо остаётся висеть лоскутом. */
+  private part(r: Rip): void {
+    if (r.phase === 'loose') this.detach(r);
+    else if (r.phase === 'spring' || r.phase === 'hanging') {
+      this.o.events.onSpeed(0);
+      this.hanging.push(r);
+      this.saved.push({
+        s: r.target.sheet,
+        p: r.pts.map(round),
+        a: r.target.above,
+        h: [...r.T],
+      });
+      this.rip = null;
+      this.o.events.onChange();
+    }
   }
 
   private stepYank(dt: number): void {
@@ -898,7 +1003,7 @@ export class World {
     this.hanging.length = 0;
     this.rip = null;
     this.saved = [];
-    this.wet = 1;
+    this.soak(1);
     this.o.events.onChange();
     this.dirty = true;
   }
@@ -944,13 +1049,21 @@ export class World {
 
   // ---------- Кадр ----------
 
-  /** Интро: t от 0 до 1. Щётка мажет забор снизу вверх, потом сверху вниз гонит за собой лист. */
-  setPaste(t: number | null): void {
+  /**
+   * Щётка: t от 0 до 1. На голом заборе она мажет клей снизу вверх, потом сверху вниз гонит за собой лист.
+   * Если афиша уже висит (hung), один раз проходит по ней сверху вниз и гонит перед собой складки.
+   * Клея на щётке тогда мало: мокрый блеск не должен выбелить даты, ради которых человек пришёл.
+   */
+  setPaste(t: number | null, hung = false): void {
     if (t === null) {
       this.paste = null;
-      this.wet = 1;
+      this.soak(this.hung ? DAMP : 1);
     } else this.paste = t;
+    this.hung = hung && t !== null;
     this.dirty = true;
+  }
+  private soak(k: number): void {
+    this.wet = this.soaked = k;
   }
   /** Возврат на страницу: порыв ветра заворачивает нижний край афиши и шлёпает его обратно. */
   setGust(t: number | null): void {
@@ -1003,19 +1116,21 @@ export class World {
     } else if (this.rest && this.rest.from !== null) {
       const r = this.rest,
         at = this.rest.from;
-      r.t = Math.min(1, r.t + dt / (0.35 + Math.abs(r.to - at) * 0.8));
+      r.t = Math.min(1, r.t + dt / (0.24 + Math.abs(r.to - at) * 0.4));
       this.stage = lerp(at, r.to, ease(r.t));
-    } else {
+    } else if (this.leap) this.stepLeap(this.leap, dt);
+    else if (!this.startLeap()) {
       const gap = this.goal - this.stage;
       const next = chase(this.stage, this.goal, 9, dt),
         cap = Math.max(1.3, Math.abs(gap) * 1.6) * dt * 2.4;
       this.stage += clamp(next - this.stage, -cap, cap);
       if (Math.abs(this.goal - this.stage) < 1e-4) this.stage = this.goal;
       // Сначала догоняем прокрутку, и только потом лист доходит сам.
-      if (this.rest && Math.abs(this.goal - this.stage) < 0.02) this.rest.from = this.stage;
+      if (this.rest && Math.abs(this.goal - this.stage) < 0.12) this.rest.from = this.stage;
     }
     this.syncAuto(still);
     const moving =
+      this.leap !== null ||
       Math.abs(this.stage - from) > 1e-5 ||
       this.cross.t < 1 ||
       (this.rest !== null && this.rest.t < 1);
@@ -1048,6 +1163,11 @@ export class World {
     this.wet = Math.max(0, this.wet - dt / 3.4);
     if (this.swap && (this.swap.t += dt / SWAP_TIME) >= 1) this.settle();
     this.ticketOn = chase(this.ticketOn, this.hasTicket && this.stage > BARE - 0.12 ? 1 : 0, 7, dt);
+    const sticking = this.hasMine && this.mineOn < 1 && this.sheet === 0 && this.calm;
+    if (sticking) {
+      if (this.mineOn === 0) this.o.events.onStick();
+      this.mineOn = still ? 1 : Math.min(1, this.mineOn + dt / 0.5);
+    }
     this.street(dt);
     const p = this.pointer;
     const aim: V2 = still
@@ -1067,7 +1187,7 @@ export class World {
       this.paste !== null ||
       this.gust !== null ||
       this.swap !== null;
-    const active = loud || filling || cutting || this.hover !== null || this.wet > 0;
+    const active = sticking || loud || filling || cutting || this.hover !== null || this.wet > 0;
     this.quiet = loud ? 0 : this.quiet + dt;
     // Наведение плотность не трогает. Полная возвращается после долгого покоя и ползёт, а не щёлкает.
     if (loud) this.density = Math.max(this.sharp, this.density - dt * 1.4);
@@ -1175,9 +1295,12 @@ export class World {
     }
   }
 
-  /** Кадры не успевают: в движении рисуем чуть мягче. Шаг мелкий, его не видно. */
-  soften(): void {
-    this.sharp = Math.max(0.66, this.sharp * 0.9);
+  /** Кадры не успевают: в движении рисуем чуть мягче. Шаг мелкий, его не видно. Полегчало, возвращаем. */
+  soften(more: boolean): void {
+    if (more && this.sharp < 1) this.patience = Math.min(8, this.patience + 1);
+    if (!more && --this.patience > 0) return;
+    this.sharp = more ? Math.max(0.66, this.sharp * 0.9) : Math.min(1, this.sharp / 0.9);
+    if (!more) this.patience = 1;
   }
 
   private common(): Record<string, Uniform> {
@@ -1218,9 +1341,14 @@ export class World {
   private draw(): void {
     const { gl, layout: l, holes, film, board } = this;
     if (!l || !holes || !film || !board) return;
-    const cur = this.sheet,
-      t = this.o.still ? 0 : this.tearT();
-    const intro = this.paste,
+    const leap = this.leap,
+      cur = leap ? leap.lo : this.sheet,
+      t = this.o.still ? 0 : leap ? Math.max(this.leapT(), 1e-3) : this.tearT(),
+      over = leap !== null && this.glued(leap.lo, leap.hi);
+    const { hung } = this,
+      intro = hung ? null : this.paste,
+      // Где сейчас щётка на висящей афише: от верхней кромки до нижней.
+      front = hung ? lerp(1.35, -1.05, clamp(this.paste ?? 1)) : null,
       gust = cur === 0 && t === 0 && intro === null ? this.gust : null;
     // Ход листа: в интро он ждёт, пока щётка промажет забор.
     const lay =
@@ -1230,29 +1358,57 @@ export class World {
         : gust !== null
           ? 1 - GUST * Math.sin(clamp(gust) * Math.PI) ** 1.5
           : null;
-    const pasting = lay !== null || (cur === LAST_YEAR && t > 0);
-    const pieces =
-      lay !== null || cur === LAST_YEAR ? patternFor(LAST_YEAR, l.view) : patternFor(cur, l.view);
+    // С последнего года на голый забор: его срывают, а не заклеивают.
+    const bared = leap !== null && cur === LAST_YEAR && leap.hi === BARE;
+    const pasting = lay !== null || over || (cur === LAST_YEAR && t > 0 && !bared);
+    const pieces = patternFor(pasting ? LAST_YEAR : bared ? NOTES : cur, l.view);
     const box = [-l.view, l.bottom, l.view, l.top] as const;
     const folds = pieces.map((p) => foldAt(p, lay ?? t, box, pasting));
     const yank = this.yank,
       tearing = t > 0 || lay !== null;
 
-    // Стопка сверху вниз: лист и состояние (0 цел, 1 снят, 2 рвётся, 3 клеится).
+    // Стопка сверху вниз: лист и состояние (0 цел, 1 снят, 2 рвётся, 3 клеится; 4 и 5 это клочья
+    // пропущенных листов: видны, где новый лист уже лёг, и где старый уже сошёл).
     const rows: [number, number][] = [];
     const add = (s: number, state: number): void => {
       rows.push([s, state]);
     };
     if (lay !== null) add(0, 3);
-    if (cur >= TICKETS || (cur === LAST_YEAR && t > 0))
+    if (leap && over) {
+      // От листов, которые прыжок пропустил, остаются только клочья, и видны они там, где лист уже лёг.
+      for (let i = TICKETS; i <= leap.hi; i++) add(i, i === leap.hi ? 3 : 4);
+    } else if (cur >= TICKETS || (leap ? leap.hi === BARE : cur === LAST_YEAR && t > 0))
       for (let i = TICKETS; i <= NOTES; i++)
-        add(i, cur === LAST_YEAR ? 3 : i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
+        add(
+          i,
+          leap
+            ? cur <= LAST_YEAR
+              ? 5
+              : i === cur
+                ? 2
+                : i < leap.hi
+                  ? 1
+                  : 0
+            : cur === LAST_YEAR
+              ? 3
+              : i < cur
+                ? 1
+                : i === cur && t > 0
+                  ? 2
+                  : 0,
+        );
     for (let i = lay !== null ? 1 : 0; i <= LAST_YEAR; i++) {
       const last = i === LAST_YEAR;
       // Новую афишу клеят на ободранную стену: старой даты в первом кадре быть не должно.
       if (intro !== null) add(i, 1);
       else if (yank) add(i, yank.state(i));
-      else if (last && cur >= LAST_YEAR) add(i, cur === BARE ? 1 : cur === NOTES && t > 0 ? 2 : 0);
+      else if (leap) {
+        const bare = leap.hi === BARE && !over;
+        if (over) add(i, i < cur ? 1 : 0);
+        else if (cur >= TICKETS) add(i, last ? (bare ? 2 : 0) : 1);
+        else add(i, i === cur ? 2 : i < leap.hi ? 1 : 0);
+      } else if (last && cur >= LAST_YEAR)
+        add(i, cur === BARE ? 1 : cur === NOTES && t > 0 ? 2 : 0);
       else add(i, i < cur ? 1 : i === cur && t > 0 ? 2 : 0);
     }
 
@@ -1286,11 +1442,13 @@ export class World {
       const list =
         lay !== null
           ? [0]
-          : cur === LAST_YEAR
-            ? [TICKETS]
-            : cur === NOTES
-              ? [NOTES, LAST_YEAR]
-              : [cur];
+          : over
+            ? [leap?.hi ?? TICKETS]
+            : cur === LAST_YEAR && !bared
+              ? [TICKETS]
+              : cur === NOTES || (leap?.hi === BARE && cur >= TICKETS)
+                ? [cur, LAST_YEAR]
+                : [cur];
       list.forEach((s, layer) =>
         pieces.forEach((p, i) => this.paperSheet(pass, s, p, i, folds[i] ?? 0, layer, pasting)),
       );
@@ -1317,9 +1475,11 @@ export class World {
     this.mapRags(common, rows);
     paper.use();
 
-    const brushAt = intro !== null && this.brush ? this.brushPose(intro, folds[0] ?? 0) : null;
+    const brushAt =
+      this.paste !== null && this.brush ? this.brushPose(this.paste, front ?? folds[0] ?? 0) : null;
     const inAir =
       tearing ||
+      brushAt !== null ||
       yank !== null ||
       this.hover !== null ||
       this.rip !== null ||
@@ -1354,7 +1514,7 @@ export class World {
     gl.disable(gl.BLEND);
 
     // 2. Сама стена: переписываем только те места, где с прошлого кадра что-то сдвинулось.
-    this.renew({ rows, folds, pieces, tearing, common, pieceU, intro, cur, t });
+    this.renew({ rows, folds, pieces, tearing, common, pieceU, intro, front, cur, t });
 
     // 3. Бумага в воздухе и на тротуаре. Сглаживание нужно только ей.
     const { width: cw, height: ch } = this.canvas,
@@ -1420,12 +1580,13 @@ export class World {
     common: Record<string, Uniform>;
     pieceU: Record<string, Uniform>;
     intro: number | null;
+    front: number | null;
     cur: number;
     t: number;
   }): void {
     const { gl, layout: l, holes, board, posters, shown } = this;
     if (!l || !holes || !board) return;
-    const { rows, folds, pieces, tearing, intro, cur, t } = f,
+    const { rows, folds, pieces, tearing, intro, front, cur, t } = f,
       yank = this.yank,
       x = this.cross,
       swap = this.swap,
@@ -1475,6 +1636,12 @@ export class World {
         along: [0, 1],
         span: [Math.min(glue, shown.glue) - 0.38, Math.max(glue, shown.glue) + 0.38, -9, 9],
       });
+    // Перед щёткой бегут складки, за ней блестит мокрое.
+    if (front !== shown.front && front !== null) {
+      const from = Math.min(front, shown.front ?? front),
+        to = Math.max(front, shown.front ?? front);
+      board.touch({ at: [0, 0], along: [0, 1], span: [from - 0.6, to + 0.7, -9, 9] });
+    }
     if (yank) this.touchYank(yank, l, board);
     const now = this.hover,
       was = shown.hover;
@@ -1490,12 +1657,21 @@ export class World {
       const r = Math.hypot(ticket[2], ticket[3]) + 0.06;
       board.touch({ at: [ticket[0], ticket[1]], along: [1, 0], span: [-r, r, -r, r] });
     }
+    const note = l.portrait ? MINE_SPOT.port : MINE_SPOT.land,
+      nw = note.w * l.hw,
+      mine = [(note.x * 2 - 1) * l.hw, 1 - note.y * 2, nw, (nw * note.px[1]) / note.px[0]] as const;
+    if (this.mineOn !== shown.mine) {
+      const r = Math.hypot(mine[2], mine[3]) + 0.06;
+      board.touch({ at: [mine[0], mine[1]], along: [1, 0], span: [-r, r, -r, r] });
+    }
     this.shown = {
+      mine: this.mineOn,
       folds: [...folds],
       hover: now ? { ...now, p: [...now.p], T: [...now.T] } : null,
       ticket: this.ticketOn,
       swap: swap ? swap.t : 0,
       glue,
+      front,
       pull: yank ? yank.pull.map((v, i) => (yank.gone[i] ? 99 : v)) : [],
       T: yank ? [...yank.T] : [1, 0],
     };
@@ -1511,7 +1687,11 @@ export class World {
     this.bind(5, gl.TEXTURE_2D, this.ply);
     this.bind(8, gl.TEXTURE_2D, this.ticket);
     this.bind(12, gl.TEXTURE_2D, this.rags);
+    this.bind(13, gl.TEXTURE_2D, this.mine ?? this.ticket);
     wall.setAll({
+      uMine: 13,
+      uMineRect: mine,
+      uMineRot: [note.r, this.mineOn],
       uDpr: this.dpr,
       uLod: posters.lod(l.ppm * 2 * this.dpr),
       uRags: 12,
@@ -1534,7 +1714,9 @@ export class World {
       uWet:
         intro !== null
           ? [folds[0] ?? 0, 1, glue, 1]
-          : [-1.05 - (1 - this.wet) * 3, this.wet, -9, this.wet],
+          : front !== null
+            ? [front, DAMP, -9, 1]
+            : [-1.05 - (this.soaked - this.wet) * 3, this.wet, -9, this.wet / this.soaked],
       uSwap: swap ? [swap.sheet, swap.slot, swap.t, l.portrait ? 7 : 5] : [-9, 0, 0, 1],
     });
     for (const p of patches) {
@@ -1641,7 +1823,7 @@ export class World {
   }
 
   private mapRags(common: Record<string, Uniform>, rows: readonly [number, number][]): void {
-    const key = rows.map((r) => (r[1] === 1 ? r[0] : '')).join();
+    const key = rows.map((r) => (r[1] === 1 || r[1] > 3 ? r[0] : '')).join();
     if (key === this.ragsFor) return;
     this.ragsFor = key;
     const { gl } = this,
@@ -1666,15 +1848,16 @@ export class World {
     const l = this.layout,
       hw = l?.hw ?? 1,
       up = clamp(t / GLUE),
-      k = t * 6.5,
+      // По висящей афише щётке хватает трёх с половиной взмахов.
+      k = t * (this.hung ? 3.5 : 6.5),
       s = Math.abs((k % 2) - 1) * 2 - 1;
     const e = Math.sign(s) * (1 - (1 - Math.abs(s)) ** 1.6);
     return [
       e * hw * 0.8,
       // Вверх щётка едет с клеем, у верхней кромки ловит лист и ведёт его вниз.
-      t < GLUE ? lerp(-1.35, 1.3, up) : Math.min(fold + 0.2, 1.3),
+      this.hung ? fold + 0.2 : t < GLUE ? lerp(-1.35, 1.3, up) : Math.min(fold + 0.2, 1.3),
       -0.5 * Math.cos(k * Math.PI) * 0.5,
-      smooth(1, 0.94, t),
+      smooth(1, this.hung ? 0.86 : 0.94, t),
     ];
   }
 

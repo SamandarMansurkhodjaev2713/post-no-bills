@@ -74,7 +74,13 @@ export class Yank {
   release(): void {
     if (this.phase !== 'held') return;
     const f = (this.pull[0] ?? 0) / this.reach;
-    if (f > KEEP || (this.hand > 2.4 && f > KEEP * 0.6)) this.go();
+    // Рука могла быть быстрее кадров: лист ещё не догнал её, а угол уже отпустили далеко.
+    const ahead =
+      (((this.finger[0] - this.corner[0]) * this.T[0] +
+        (this.finger[1] - this.corner[1]) * this.T[1]) *
+        0.62) /
+      this.reach;
+    if (Math.max(f, ahead) > KEEP || (this.hand > 2.4 && f > KEEP * 0.6)) this.go();
     else this.phase = 'back';
   }
 

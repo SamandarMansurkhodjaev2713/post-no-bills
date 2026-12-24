@@ -164,6 +164,10 @@ img {
 .bar nav a {
   pointer-events: auto;
 }
+/* В кассе шапка остаётся наверху страницы: этикетки не должны ложиться на поля. */
+.shop .bar {
+  position: absolute;
+}
 .bar nav {
   display: flex;
   gap: 6px;
@@ -175,7 +179,7 @@ img {
   inherits: true;
   initial-value: 0px;
 }
-.bar a:not(.skip),
+:is(.bar a:not(.skip), .ear),
 .again,
 .end__cap,
 .lamp span,
@@ -189,7 +193,7 @@ img {
     --lift 0.16s ease-out,
     scale 0.2s var(--give);
 }
-.bar a:not(.skip)::before,
+:is(.bar a:not(.skip), .ear)::before,
 .again::before,
 .end__cap::before,
 .lamp span::before,
@@ -214,7 +218,7 @@ img {
     0 calc(100% - 1px)
   );
 }
-.bar a:not(.skip)::after,
+:is(.bar a:not(.skip), .ear)::after,
 .again::after,
 .lamp span::after,
 .qty button::after {
@@ -227,7 +231,7 @@ img {
   background: linear-gradient(135deg, #a59d8b, #d9d2c1 24%, #f3eddf 40%, #a79f8c 50%);
   clip-path: polygon(0 0, 100% 0, 0 100%);
 }
-.bar a:not(.skip):is(:hover, :focus-visible),
+:is(.bar a:not(.skip), .ear):is(:hover, :focus-visible),
 .again:is(:hover, :focus-visible),
 .lamp label:hover input:not(:checked) + span,
 .qty button:not(:disabled):is(:hover, :focus-visible) {
@@ -236,7 +240,7 @@ img {
     --lift 0.3s var(--give),
     scale 0.2s var(--give);
 }
-.bar a:not(.skip):active,
+:is(.bar a:not(.skip), .ear):active,
 .again:active,
 .lamp label:active span,
 .qty button:not(:disabled):active {
@@ -245,7 +249,7 @@ img {
   filter: brightness(0.93);
   transition-duration: 0.07s;
 }
-.bar a:not(.skip) {
+:is(.bar a:not(.skip), .ear) {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -268,8 +272,101 @@ img {
 .bar .lang {
   --r: 0.6deg;
   --at: 40px 170px;
-  margin-left: auto;
   margin-right: 128px;
+}
+/* Нажали, и угол сразу отстал: новая полоска уже едет. */
+.bar .lang[aria-busy='true'] {
+  --lift: 17px;
+}
+
+/* ---- Звук: рупор заклеен полоской, пока тихо. Нажали, полоску сорвали ---- */
+.bar .ear {
+  --c: var(--paper);
+  --r: -0.8deg;
+  --at: 230px 20px;
+  margin-left: auto;
+  padding: 0 9px;
+}
+.ear svg {
+  fill: var(--ink);
+  overflow: visible;
+}
+.ear__a {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.2;
+  stroke-linecap: square;
+  transform-origin: 12px 14px;
+  scale: 0;
+  transition: scale 0.16s ease-in;
+}
+.ear[aria-pressed='true'] .ear__a {
+  scale: calc(1 + var(--v, 0) * 0.22);
+  transition: scale 0.34s var(--give) 0.1s;
+}
+.ear[aria-pressed='true'] .ear__a + .ear__a {
+  transition-delay: 0.17s;
+}
+/* Звука нет: место волн заклеено крест-накрест. Нажали, полоски отрываются одна за другой. */
+.ear > i {
+  position: absolute;
+  left: 25px;
+  top: 50%;
+  width: 21px;
+  height: 0;
+}
+.ear > i::before,
+.ear > i::after {
+  content: '';
+  position: absolute;
+  inset: -3.5px 0 auto;
+  height: 7px;
+  background:
+    linear-gradient(color-mix(in srgb, var(--red) 58%, #0000) 0 0),
+    url('/tex/paper.webp') 40px 70px / 220px var(--red);
+  background-blend-mode: normal, hard-light;
+  clip-path: polygon(
+    0 18%,
+    6% 0,
+    96% 8%,
+    100% 32%,
+    95% 52%,
+    100% 78%,
+    96% 100%,
+    4% 92%,
+    7% 60%,
+    0 46%
+  );
+  rotate: 43deg;
+  transition:
+    rotate 0.24s var(--give),
+    translate 0.24s var(--give);
+}
+.ear > i::after {
+  rotate: -46deg;
+}
+/* Навели: у верхней полоски отстал конец. */
+.ear:is(:hover, :focus-visible) > i::after {
+  rotate: -33deg;
+  translate: 1px -2px;
+}
+.ear[aria-pressed='true'] > i::before,
+.ear[aria-pressed='true'] > i::after {
+  rotate: 128deg;
+  translate: 5px 54px;
+  opacity: 0;
+  transition:
+    rotate 0.42s cubic-bezier(0.5, 0, 0.9, 0.6),
+    translate 0.42s cubic-bezier(0.5, 0, 0.9, 0.6),
+    opacity 0s 0.4s;
+}
+.ear[aria-pressed='true'] > i::before {
+  rotate: 86deg;
+  translate: -7px 50px;
+  transition-delay: 0.07s, 0.07s, 0.47s;
+}
+html:not(.js) .ear {
+  display: none;
 }
 
 /* ---- Угол стены: слои уже отошли, за них берутся ---- */
@@ -527,9 +624,12 @@ html:not(.gl) .bar {
 .live .stage canvas {
   opacity: 1;
 }
-.frame,
+.stage,
 .over {
   --h: min(100svh - var(--bar) - var(--kerb), (100vw - var(--side) * 2) / var(--a));
+}
+.frame,
+.over {
   position: absolute;
   left: 50%;
   height: var(--h);
@@ -541,17 +641,14 @@ html:not(.gl) .bar {
   width: 100%;
   height: 100%;
 }
-.frame--old {
-  display: none;
+/* Первая краска: крошечный оттиск лежит прямо в странице, название видно раньше любой картинки. */
+.stage .frame {
+  background: var(--land) 0 0 / 100% 100%;
 }
-.first .frame {
-  visibility: hidden;
-}
-.first .frame--old {
-  display: block;
-  visibility: visible;
-  /* Трафарет напечатан чёрным по белому: белое пропускает фанеру. */
-  mix-blend-mode: multiply;
+@media (max-aspect-ratio: 1/1) {
+  .stage .frame {
+    background-image: var(--port);
+  }
 }
 
 /* ---- Кнопки поверх стены ---- */
@@ -561,7 +658,7 @@ html:not(.gl) .bar {
   pointer-events: none;
   display: none;
 }
-.live .over {
+.gl .over {
   display: block;
 }
 .over > * {
@@ -587,7 +684,8 @@ html:not(.gl) .bar {
 .grip__hint {
   position: absolute;
   right: 130px;
-  top: -18px;
+  /* На доске над афишей: имён подсказка не закрывает. */
+  top: -47px;
   padding: 8px 14px;
   background: var(--ink);
   color: var(--paper);
@@ -741,6 +839,18 @@ html:not(.gl) .bar {
     transform: rotate(9deg) translate(3px, 4px);
   }
 }
+/* Широкий корешок на той же перемычке: тот же ход конца, но угол втрое меньше, иначе он закроет строку под собой. */
+.stub--big.busy span {
+  font-size: 29px;
+  white-space: nowrap;
+  animation-name: sway-big;
+  transform: rotate(1.3deg) translate(2px, 2px);
+}
+@keyframes sway-big {
+  to {
+    transform: rotate(2.3deg) translate(3px, 3px);
+  }
+}
 .go {
   position: absolute;
   right: 0;
@@ -768,6 +878,19 @@ html:not(.gl) .bar {
 .line:active {
   text-decoration-thickness: 1px;
   transition-duration: 0.05s;
+}
+
+/* Имя покупателя. На стене его клеит сцена, без неё это обычная жёлтая наклейка. */
+html:not(.gl) .mine {
+  justify-self: start;
+  width: fit-content;
+  padding: 10px 16px 7px;
+  background: #ffd400;
+  font:
+    30px/1.05 League,
+    Impact,
+    sans-serif;
+  rotate: -0.8deg;
 }
 
 /* ---- Путь по слоям ---- */
@@ -798,6 +921,15 @@ html:not(.gl) .bar {
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+}
+.gl .copy a:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
 }
 .gl .copy a:focus {
   position: fixed;
@@ -837,10 +969,14 @@ html:not(.gl) .bar {
 .gl.at-end .end__cap {
   opacity: 1;
 }
+.at-foot :is(.go, .again) {
+  visibility: hidden;
+}
 .foot {
   position: relative;
   z-index: 12;
   padding: 76px 20px calc(64px + var(--sab));
+  overflow-x: clip;
 }
 /* Последний лист рваный: белая сердцевина выглядывает из-под краски. */
 .foot::before,
@@ -966,17 +1102,34 @@ html:not(.gl) .bar {
   max-width: 1240px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: 1.6fr 1fr;
-  grid-template-rows: repeat(3, auto) 1fr;
-  gap: 4px 64px;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 4px 40px;
   align-items: start;
+  position: relative;
+  z-index: 0;
+}
+/* Напечатан как главная афиша, в два прогона: красный круг растром, поверх синие буквы. */
+.foot__in::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  right: -19vw;
+  top: calc(60px - min(18vw, 290px));
+  width: min(36vw, 580px);
+  aspect-ratio: 1;
+  background:
+    radial-gradient(circle, #ff4a3d 0 33%, #0000 33.4%),
+    radial-gradient(circle, #ff4a3d 42%, #0000 46%) 0 0 / 9px 9px;
+  clip-path: circle(49%);
 }
 .foot__big {
   font:
-    clamp(44px, 6vw, 92px)/0.98 League,
+    min(7vw, 13svh, 108px)/0.96 League,
     Impact,
     sans-serif;
-  grid-row: span 3;
+  grid-column: 1 / -1;
+  color: #1b3fce;
+  mix-blend-mode: multiply;
   text-wrap: balance;
 }
 .foot__when {
@@ -993,7 +1146,13 @@ html:not(.gl) .bar {
 .foot__in > p:not([class]) {
   grid-column: 2;
 }
+.foot__in > p:nth-of-type(3) {
+  grid-row: 2;
+  margin-top: 14px;
+}
 .foot .stub {
+  grid-column: 1;
+  grid-row: 3 / span 2;
   justify-self: start;
   margin-top: 18px;
 }
@@ -1077,6 +1236,10 @@ html:not(.js) .end__cap,
 html:not(.js) .sweep {
   display: none;
 }
+/* Угла со «Слоями» здесь нет, и место под него шапке не нужно. */
+html:not(.gl) .home .lang {
+  margin-right: 14px;
+}
 html:not(.gl) .sweep,
 html:not(.gl) .corner {
   display: none;
@@ -1143,6 +1306,10 @@ html:not(.gl) .corner {
 .layers li a:hover span,
 .layers li a:focus-visible span {
   scale: 1.28;
+}
+/* Полоса этого года почти вся под сгибом, поэтому год стоит на своей краске и не ложится на изнанку. */
+.layers li:first-child span {
+  background: var(--c);
 }
 /* Где вы сейчас: год заклеен этикеткой. */
 .layers li a[aria-current] span {
@@ -1332,6 +1499,108 @@ html:not(.gl) .corner {
 .paid .held {
   transform: rotate(1.4deg) scale(1.04);
 }
+/* Билет уже куплен: касса открывается сразу на нём, форма не мелькает. */
+.owned .slip form {
+  transition: none;
+  transform: translateY(110vh);
+  visibility: hidden;
+}
+.owned .stamped :is(.stamp, .done) {
+  animation: none;
+}
+/* Штамп кассы: опустился, продавил бумагу, рука его убрала. */
+.stamp {
+  position: absolute;
+  z-index: 2;
+  right: 26px;
+  bottom: 26px;
+  padding: 0.34em 0.62em 0.24em;
+  color: #b3140a;
+  border: 0.13em solid;
+  outline: 0.05em solid;
+  outline-offset: 0.1em;
+  font:
+    46px/0.94 League,
+    Impact,
+    sans-serif;
+  text-align: center;
+  rotate: -5deg;
+  mix-blend-mode: multiply;
+  opacity: 0;
+  /* Подушечка сухая: краска легла пятнами. */
+  --wear: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'%3E%3Cfilter id='a'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.11 .16' numOctaves='3'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 6 0 0 0 -1.75'/%3E%3C/filter%3E%3Crect width='300' height='200' filter='url(%23a)'/%3E%3C/svg%3E");
+  -webkit-mask: var(--wear);
+  mask: var(--wear);
+}
+.stamp b {
+  display: block;
+  font-weight: 400;
+  text-transform: uppercase;
+}
+.stamp span {
+  display: block;
+  font-size: 0.54em;
+  margin-top: 0.06em;
+}
+.stamped .stamp {
+  opacity: 0.92;
+  animation: thunk 0.34s cubic-bezier(0.6, 0, 0.9, 0.4);
+}
+.stamped .done {
+  animation: jolt 0.5s 0.1s ease-out;
+}
+@keyframes thunk {
+  0% {
+    opacity: 0;
+    transform: scale(2.3) rotate(-9deg);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(0.95);
+  }
+  48% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes jolt {
+  12% {
+    transform: rotate(0.7deg) translateY(5px);
+  }
+  40% {
+    transform: rotate(-0.9deg);
+  }
+  70% {
+    transform: rotate(0deg);
+  }
+}
+
+/* Лист, под которым страница меняет место. */
+.cover {
+  position: fixed;
+  z-index: 70;
+  inset: -3vh -3vw;
+  visibility: hidden;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  background:
+    linear-gradient(color-mix(in srgb, #1b3fce 66%, #0000) 0 0),
+    url('/tex/paper.webp') 0 0 / 700px #1b3fce;
+  background-blend-mode: normal, hard-light;
+  transform-origin: 14% 0;
+  box-shadow: 0 12px 30px rgb(20 10 0 / 0.5);
+}
+.cover i::before {
+  content: 'PNB';
+  color: var(--paper);
+  font:
+    min(62vh, 46vw)/0.8 League,
+    Impact,
+    sans-serif;
+}
 .slip form,
 .done {
   grid-column: 2;
@@ -1443,16 +1712,32 @@ html:not(.gl) .corner {
 .field label {
   display: block;
   font-weight: 650;
+  cursor: pointer;
+}
+/* Под палец подпись выше: воздух над полем и есть её площадь. */
+@media (pointer: coarse) {
+  .which label,
+  .field label {
+    display: flex;
+    align-items: flex-end;
+    min-height: 44px;
+  }
+  .field.field {
+    margin-top: 0;
+  }
 }
 select,
 input:not([type='checkbox'], [type='radio']) {
   width: 100%;
-  min-height: 52px;
+  min-height: var(--in, 52px);
   padding: 0 14px;
   font-size: 18px;
   background: #fff;
   border: 2px solid var(--ink);
   border-radius: 0;
+}
+select {
+  cursor: pointer;
 }
 .field {
   margin-top: 18px;
@@ -1463,6 +1748,21 @@ input:not([type='checkbox'], [type='radio']) {
   padding: 9px 14px;
   font-weight: 600;
   transform: rotate(-0.6deg);
+}
+/* Ответ встаёт в строку с названием поля. Форма от него не растёт, и кнопка не уезжает из-под руки. */
+.field + .err {
+  position: relative;
+  z-index: 1;
+  width: fit-content;
+  height: 28px;
+  margin: calc(-32px - var(--in, 52px)) 0 calc(4px + var(--in, 52px)) auto;
+  padding: 0 11px;
+  font-size: 16px;
+  line-height: 28px;
+  white-space: nowrap;
+}
+fieldset:has(+ .err:not([hidden])) .note {
+  display: none;
 }
 .total {
   display: flex;
@@ -1487,6 +1787,24 @@ input:not([type='checkbox'], [type='radio']) {
 .stub--big span {
   min-height: 72px;
 }
+/* Билета ещё нет: корешок дёрнули, а он держится. */
+.stub--big.stuck span {
+  animation: stuck 0.36s ease-out;
+}
+@keyframes stuck {
+  20% {
+    transform: rotate(0.7deg) translateY(5px);
+  }
+  50% {
+    transform: rotate(-0.4deg) translateY(-1px);
+  }
+  75% {
+    transform: rotate(0.2deg) translateY(1px);
+  }
+}
+details:not([open]) .check {
+  display: none;
+}
 summary {
   min-height: 44px;
   display: flex;
@@ -1507,6 +1825,13 @@ summary {
 }
 .done p {
   margin-bottom: 10px;
+}
+/* Внизу чистая бумага: сюда бьёт штамп. */
+.done.done {
+  padding-bottom: 122px;
+}
+.done .stamp {
+  margin: 0;
 }
 .done .line {
   margin-right: 18px;
@@ -1662,7 +1987,7 @@ summary {
     left: 16px;
     right: 16px;
     top: auto;
-    bottom: calc(var(--kerb) + 16px);
+    bottom: calc(var(--kerb) + 2px);
     font-size: 17px;
   }
   /* Последний лист в рост экрана: дата крупно, билет там же, где он был под стеной. */
@@ -1687,8 +2012,11 @@ summary {
   }
   .foot__in > p:not([class]) {
     grid-column: 1;
+    grid-row: auto;
+    margin-top: 0;
   }
   .foot__in > .stub {
+    grid-row: auto;
     order: 2;
     justify-self: stretch;
     margin: 0;
@@ -1699,34 +2027,34 @@ summary {
   .foot__big {
     font-size: min(18.4vw, 8.1svh, 118px);
     line-height: 0.94;
-    color: #1b3fce;
-    mix-blend-mode: multiply;
   }
-  /* Второй прогон краски, как на главной афише: красный круг растром под синими буквами. */
   .foot {
     padding-top: 84px;
+    padding-bottom: calc(28px + var(--sab));
     overflow-x: clip;
   }
-  .foot__in {
-    position: relative;
-    z-index: 0;
-  }
+  /* Круг стоит в просвете между почтой и подписью: заголовок остаётся на чистой бумаге. */
   .foot__in::before {
-    content: '';
-    position: absolute;
-    z-index: -1;
-    right: -30vw;
-    top: 8vw;
-    width: 84vw;
-    aspect-ratio: 1;
-    background:
-      radial-gradient(circle, #ff4a3d 0 33%, #0000 33.4%),
-      radial-gradient(circle, #ff4a3d 42%, #0000 46%) 0 0 / 9px 9px;
-    clip-path: circle(49%);
+    right: -30px;
+    top: auto;
+    bottom: min(40.2svh, 339px);
+    width: min(35vw, 16svh);
   }
   .slip form,
   .done {
     padding: 28px 20px 32px;
+  }
+  /* На невысоком телефоне оплаченный билет и штамп видны вместе, без прокрутки. */
+  .slip.paid {
+    padding-bottom: 20px;
+  }
+  .done.done {
+    padding-bottom: 68px;
+  }
+  .stamp {
+    right: 14px;
+    bottom: 14px;
+    font-size: 34px;
   }
   .layers li {
     --w: min(5.9svh, 11vw);
@@ -1760,7 +2088,7 @@ summary {
     font-size: 16px;
   }
 }
-@media (max-height: 620px) and (min-aspect-ratio: 1/1) {
+@media (max-height: 700px) and (min-aspect-ratio: 1/1) {
   :root {
     --bar: 54px;
     --kerb: 88px;
@@ -1784,8 +2112,84 @@ summary {
   .foot__in {
     gap: 0 48px;
   }
-  .foot__big {
-    font-size: 44px;
+}
+/*
+ * Низкое окно и телефон боком: целиком афиша стала бы мельче книжной страницы. Она остаётся крупной,
+ * а взгляд ведёт прокрутка: сначала верх листа, потом низ (src/main.ts, tilt).
+ */
+@media (max-height: 540px) and (min-aspect-ratio: 1/1) {
+  :root {
+    --bar: 50px;
+    --kerb: 72px;
+    --side: max(20px, env(safe-area-inset-left, 0px));
+  }
+  .stage,
+  .over,
+  .leaf {
+    --h: min((100vw - var(--side) * 2) / var(--a), 560px);
+    --tall: calc(var(--bar) + var(--h) + var(--kerb));
+  }
+  .stage,
+  .over {
+    translate: 0 var(--pan, 0);
+  }
+  .stage {
+    height: max(100lvh, var(--tall));
+  }
+  .frame,
+  .over {
+    top: var(--bar);
+  }
+  /* Афиша проезжает под шапкой, поэтому под этикетками здесь доска, а не буквы. */
+  .stage::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * var(--pan, 0px)) 0 auto;
+    height: var(--bar);
+    background: url('/tex/ply-s.webp') 50% 0 / 460px auto;
+    box-shadow: 0 2px 7px rgb(20 10 0 / 0.55);
+  }
+  /* Сколько афиши не поместилось, на столько длиннее и прокрутка. */
+  .gl .leaf {
+    height: calc(175svh + max(0px, var(--tall) - 100svh) * 1.1);
+  }
+  .gl .leaf--hero {
+    height: calc(150svh + max(0px, var(--tall) - 100svh) * 1.1);
+  }
+  .gl .leaf--end {
+    height: 100svh;
+  }
+  /* Кнопки не уезжают вместе с афишей: главная висит в шапке, «Заклеить» внизу слева. */
+  .go {
+    right: auto;
+    left: 50%;
+    top: calc(-1 * var(--bar) - var(--pan, 0px));
+    translate: -50% 0;
+    padding-top: 4px;
+    font-size: 28px;
+  }
+  .go span {
+    min-height: 44px;
+  }
+  .again {
+    top: calc(100svh - var(--bar) - 58px - var(--pan, 0px));
+  }
+  .at-end .go {
+    visibility: hidden;
+  }
+  /* Афиша здесь во весь экран, поэтому подсказка висит на доске в шапке и не закрывает имена. */
+  .grip__hint {
+    --w: calc(var(--h) * var(--a));
+    right: auto;
+    left: calc(78px - (100vw - var(--w)) / 2 - var(--w) * 0.74);
+    top: calc(6px - var(--bar) - var(--pan, 0px));
+    padding: 5px 10px;
+    /* В узком окне рядом стоят пункты шапки. */
+    font-size: clamp(17px, 2vw, 23px);
+    rotate: -4deg;
+  }
+  .layers__note {
+    display: none;
   }
 }
 @media (max-width: 960px) {
@@ -1806,8 +2210,31 @@ summary {
     top: 0;
   }
 }
+/* Телефон боком: билет и форма рядом, иначе на первом экране только билет. */
+@media (max-width: 960px) and (min-width: 640px) and (max-height: 500px) {
+  .slip {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: 22px;
+    width: calc(100% - 40px);
+    padding-top: 66px;
+  }
+  .slip form,
+  .done {
+    grid-column: 2;
+    padding: 20px 24px 24px;
+  }
+  .held {
+    position: sticky;
+    top: 74px;
+  }
+  .slip h1,
+  .done h2 {
+    font-size: 44px;
+    margin-bottom: 10px;
+  }
+}
 /* Окно ноутбука: вся квитанция вместе с кнопкой видна без прокрутки. */
-@media (min-width: 961px) and (max-height: 880px) {
+@media (min-width: 961px) and (max-height: 980px) {
   .slip {
     padding: 70px 0 32px;
   }
@@ -1827,11 +2254,10 @@ summary {
     padding: 7px 0;
   }
   .field {
-    margin-top: 9px;
+    margin-top: 13px;
   }
-  .slip input:not([type='checkbox'], [type='radio']),
-  .slip select {
-    min-height: 48px;
+  .slip form {
+    --in: 48px;
   }
   .total {
     margin: 14px 0 4px;
@@ -1871,14 +2297,24 @@ summary {
     transform: none;
     box-shadow: none;
   }
-  .bar a:not(.skip):hover,
+  :is(.bar a:not(.skip), .ear):hover,
   .again:hover {
     --lift: 0px;
   }
   /* Наведения нет, поэтому уголок отстаёт под пальцем. */
-  .bar a:not(.skip):active,
+  :is(.bar a:not(.skip), .ear):active,
   .again:active {
     --lift: 14px;
+  }
+}
+/* Самый узкий телефон: этикетки шапки теснее, но под палец по-прежнему 44 пикселя. */
+@media (max-width: 350px) {
+  .bar .mark:not(.skip),
+  .bar .lang.lang {
+    padding: 0 10px;
+  }
+  .bar .ear {
+    padding: 0 5px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1893,7 +2329,7 @@ summary {
   }
 }
 @media (forced-colors: active) {
-  .bar a:not(.skip),
+  :is(.bar a:not(.skip), .ear),
   .again,
   .lamp span,
   .qty button {
@@ -1926,6 +2362,14 @@ summary {
   }
 }
 @media (max-aspect-ratio: 1/1) and (max-height: 760px) {
+  /* Мостовой чуть меньше, зато мелкие строки афиш крупнее. */
+  :root {
+    --kerb: calc(88px + var(--sab));
+  }
+  .go,
+  .again {
+    top: calc(100% + 20px);
+  }
   .grip__hint {
     bottom: -20px;
     right: 52px;

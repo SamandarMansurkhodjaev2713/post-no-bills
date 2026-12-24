@@ -11,7 +11,11 @@ const pages = (): Plugin => ({
     order: 'pre',
     handler(html) {
       const m = /<!--page:(\w+):(\w+)-->/.exec(html);
-      return m ? page(m[1] as PageKind, m[2] === 'ru' ? ru : en) : html;
+      return m
+        ? m[2] === 'ru'
+          ? page(m[1] as PageKind, ru, en)
+          : page(m[1] as PageKind, en, ru)
+        : html;
     },
   },
 });
@@ -27,7 +31,7 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     rolldownOptions: {
       input: Object.fromEntries(
-        ['index', 'tickets/index', '404', 'ru/index', 'ru/tickets/index', 'ru/404'].map((p) => [
+        ['index', 'tickets/index', '404', 'ru/index', 'ru/tickets/index'].map((p) => [
           p.replaceAll('/', '-'),
           resolve(import.meta.dirname, `${p}.html`),
         ]),

@@ -11,6 +11,7 @@ export class Stubs {
   private readonly go = document.querySelector<HTMLAnchorElement>('.go');
   /** Именно эта подпись: при смене языка рядом с ней ненадолго лежит слепок старой. */
   private readonly label = this.go?.querySelector('span');
+  private readonly foot = document.querySelector<HTMLElement>('.foot .stub span');
   private text = this.label?.textContent.trim() ?? '';
 
   constructor(
@@ -29,8 +30,8 @@ export class Stubs {
         const off = ((this.mask >> i) & 1) === 0;
         this.mask ^= 1 << i;
         this.world.setStubs(this.mask, off ? i : -1);
-        if (off) this.sound.snap();
-        else this.sound.paste();
+        if (off) this.sound.play('perf');
+        else this.sound.play('paste');
         save('pnb:stubs', this.mask);
         this.show();
         this.say.textContent = this.label?.textContent ?? '';
@@ -67,6 +68,15 @@ export class Stubs {
     const sum = one * PRICE.one + four * PRICE.four,
       span = this.label;
     if (!this.go || !span) return;
+    // Билет уже куплен: корешки больше не продают, кнопка ведёт к нему.
+    const owned = load('pnb:ticket', null) !== null;
+    for (const b of this.buttons) b.disabled = owned;
+    if (owned) {
+      span.textContent = this.say.dataset.yours ?? '';
+      if (this.foot) this.foot.textContent = span.textContent;
+      this.go.href = 'tickets/';
+      return;
+    }
     const ru = document.documentElement.lang === 'ru';
     span.textContent = sum
       ? `${this.say.dataset.pay ?? ''} ${ru ? `${sum} €` : `€${sum}`}`

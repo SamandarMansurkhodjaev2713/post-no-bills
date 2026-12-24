@@ -1,11 +1,15 @@
 import { breath } from './breath.ts';
 import { drawTicket, scrollScraps } from './collage.ts';
 import type { Lang } from './content/types.ts';
-import { load, save, saveLang, seen } from './store.ts';
+import { healthy, load, losses, save, saveLang, seen } from './store.ts';
+import { ears } from './ui/ear.ts';
 import { Layers } from './ui/layers.ts';
+import { drawMine, when } from './ui/mine.ts';
+import type { Sound } from './sound.ts';
+import { back, keepPlace } from './ui/place.ts';
 import { Stubs } from './ui/stubs.ts';
 import { Tongue } from './ui/tongue.ts';
-import { BARE, below } from './world/journey.ts';
+import { BARE, below, DWELL, SHEETS } from './world/journey.ts';
 import type { World } from './world/world.ts';
 
 const root = document.documentElement;
@@ -28,8 +32,12 @@ if (query.get('lang') === lang) {
   saveLang(lang);
   query.delete('lang');
   const q = query.toString();
-  history.replaceState(null, '', location.pathname + (q ? `?${q}` : '') + location.hash);
+  history.replaceState(history.state, '', location.pathname + (q ? `?${q}` : '') + location.hash);
 }
+
+/** Собрались позже, чем за столько миллисекунд: человек уже смотрит на афишу, и щётка ему ни к чему. */
+const LATE = 3000;
+keepPlace();
 
 const leaves = [...document.querySelectorAll<HTMLElement>('.leaf')];
 let tops: { top: number; h: number }[] = [];
@@ -47,17 +55,59 @@ function stageNow(): number {
     : 0;
 }
 
+/** Рупор в шапке работает и там, где стены нет: он один на страницу и заводится один раз. */
+let horn: Promise<{ sound: Sound; relabel: () => void }> | null = null;
+const listen = (): Promise<{ sound: Sound; relabel: () => void }> =>
+  (horn ??= import('./sound.ts').then(({ Sound: Real }) => {
+    const sound = new Real();
+    return { sound, relabel: ears(sound) };
+  }));
+
+/** Сцены ещё нет или уже нет: вместо неё на стене висит оттиск той афиши, до которой долистали. */
+let hangs = '';
+function hang(id: string): void {
+  if (hangs === id) return;
+  hangs = id;
+  const frame = $<HTMLElement>('.stage .frame');
+  frame.style.background = id === 'hero' ? '' : 'none';
+  for (const el of frame.querySelectorAll<HTMLSourceElement | HTMLImageElement>('source, img')) {
+    const img = el instanceof HTMLImageElement;
+    el.setAttribute(
+      img ? 'src' : 'srcset',
+      `${base}posters/${lang}/${img ? 'land' : 'port'}-s/${id}.webp`,
+    );
+  }
+}
+/** Пока сцена едет по сети, страница уже слушается: афиши меняются за прокруткой, меню откроется, как только сможет. */
+function early(): () => void {
+  let menu = false;
+  const seat = (): void => {
+      if (root.classList.contains('gl')) hang(SHEETS[Math.floor(stageNow())] ?? 'hero');
+    },
+    ask = (): void => void (menu = true),
+    opener = $<HTMLButtonElement>('[data-menu]');
+  measureLeaves();
+  addEventListener('scroll', seat, { passive: true });
+  opener.addEventListener('click', ask);
+  return () => {
+    removeEventListener('scroll', seat);
+    opener.removeEventListener('click', ask);
+    if (menu) opener.click();
+  };
+}
+
 async function start(): Promise<void> {
-  const [{ World: Scene }, { measure }, { Sound }] = await Promise.all([
+  const ready = early();
+  const [{ World: Scene, openGl }, { measure }, { sound, relabel }] = await Promise.all([
     import('./world/world.ts'),
     import('./world/layout.ts'),
-    import('./sound.ts'),
+    listen(),
   ]);
   const { ticketed } = await import('./world/helper.ts');
-  const sound = new Sound();
   const canvas = $<HTMLCanvasElement>('.stage canvas'),
     frame = $<HTMLElement>('.frame'),
-    stage = $<HTMLElement>('.stage');
+    stage = $<HTMLElement>('.stage'),
+    over = $<HTMLElement>('.over');
   const again = $<HTMLButtonElement>('.again'),
     grip = $<HTMLButtonElement>('.grip');
   const portrait = (): boolean => frame.offsetWidth < frame.offsetHeight;
@@ -65,17 +115,22 @@ async function start(): Promise<void> {
 
   // Цикл появится ниже, когда стена готова. До этого будить некого.
   let stir: () => void = () => undefined;
-  const world: World = new Scene(canvas, {
+  const gl = await openGl(canvas);
+  if (!gl) throw new Error('no webgl2');
+  let here = (): string => 'hero';
+  guard(canvas, () => here());
+  const world: World = new Scene(canvas, gl, {
     base,
     lang,
     still,
     events: {
       onSpeed: (v) => sound.rip(v),
       onSnap: () => {
-        sound.snap();
+        sound.play('snap');
         root.classList.add('used');
       },
-      onLand: () => sound.land(),
+      onLand: () => sound.play('land'),
+      onStick: () => sound.play('paste'),
       onDetach: (s) => {
         const key = `pnb:scraps:${shape()}` as const;
         save(key, [...load(key, []), s].slice(-24));
@@ -101,6 +156,7 @@ async function start(): Promise<void> {
       },
     },
   });
+  here = () => SHEETS[world.sheet] ?? 'hero';
   if (query.has('hour')) {
     const h = Number(query.get('hour'));
     world.clock = () => {
@@ -114,6 +170,7 @@ async function start(): Promise<void> {
     root.classList.toggle('torn', world.saved.length > 0);
   };
 
+  const own = $<HTMLElement>('.mine');
   /** Билет на голом заборе. Рисуем, только когда до него дошли, или когда обрывков прибавилось. */
   const card = $<HTMLCanvasElement>('.end__ticket'),
     cap = $<HTMLElement>('.end__cap');
@@ -130,17 +187,34 @@ async function start(): Promise<void> {
       scraps = mine.length ? mine : scrollScraps(),
       title = 'Post No Bills';
     // Коллаж клеит фоновый поток. На самой странице холст билета не виден, его рисуем, только если потока нет.
-    const data = await ticketed({ w, h, src, scraps, title });
-    if (!data) await drawTicket(card, src, scraps, null, title);
+    const t = load('pnb:ticket', null),
+      { dates = '', invalid = '' } = own.dataset;
+    const text = t && { name: t.name, lines: [when(t, dates)], invalid };
+    const data = await ticketed({ w, h, src, scraps, title, text });
+    if (!data) await drawTicket(card, src, scraps, text, title);
     drawing = false;
     world.setTicket(data ? { w, h, data } : card);
+  }
+
+  /** Купил билет, и на афише появилось имя. Язык сменился или экран повернули, наклейку печатаем заново. */
+  async function sticker(): Promise<void> {
+    const t = load('pnb:ticket', null),
+      { here: is = '', dates = '', city = '' } = own.dataset;
+    own.hidden = !t;
+    if (t) own.textContent = `${t.name} ${is}: ${when(t, dates)}, ${city}`;
+    world.setMine(t ? await drawMine(t, portrait(), { here: is, dates, city }) : null);
+    stir();
   }
 
   await world.start();
   await breath();
   let shapeNow = '';
+  /** На сколько пикселей поднята стена в низком окне: см. tilt. */
+  let pan = 0;
   const arrange = (): void => {
-    const l = measure(frame.getBoundingClientRect(), stage.clientWidth, stage.clientHeight);
+    const r = frame.getBoundingClientRect();
+    r.y -= stage.getBoundingClientRect().top;
+    const l = measure(r, stage.clientWidth, stage.clientHeight);
     const fresh = shape() !== shapeNow;
     if (fresh) {
       shapeNow = shape();
@@ -151,6 +225,7 @@ async function start(): Promise<void> {
       world.layScraps(load(`pnb:scraps:${shape()}`, []));
       torn();
       staleTicket = true;
+      void sticker();
     }
     measureLeaves();
   };
@@ -158,7 +233,7 @@ async function start(): Promise<void> {
 
   const now = Math.floor(stageNow());
   const intro = root.classList.contains('first');
-  let paste: { t: number; stroke: number; time: number } | null = null;
+  let paste: { t: number; stroke: number; time: number; hung?: boolean } | null = null;
   // Слушаем с самого начала: нетерпеливый человек мог нажать, пока стена ещё едет по сети.
   let skipped = false;
   if (intro)
@@ -171,9 +246,29 @@ async function start(): Promise<void> {
         },
         { once: true, passive: true },
       );
-  const first = intro ? [BARE, 0] : [now, Math.min(now + 1, BARE)];
+  const first = [now, Math.min(now + 1, BARE)];
   await world.loadFirst(first);
   world.setStage(stageNow(), true);
+
+  /**
+   * В низком окне афиша выше экрана: пока лист стоит, взгляд идёт сверху вниз, пока рвётся, возвращается.
+   * Двигается готовая картинка, стена при этом не пересчитывается.
+   */
+  const tilt = (dt: number): boolean => {
+    const spare = Math.max(0, stage.clientHeight - innerHeight);
+    if (!spare && !pan) return false;
+    const at = stageNow(),
+      f = at >= BARE ? 0 : at % 1,
+      // Сверху и снизу взгляд задерживается, чтобы дочитать.
+      down = Math.min(1, Math.max(0, (f / DWELL - 0.24) / 0.56)),
+      k = f < DWELL ? down * down * (3 - 2 * down) : (1 - f) / (1 - DWELL),
+      goal = -spare * k,
+      was = pan;
+    pan = Math.abs(goal - pan) < 0.4 ? goal : pan + (goal - pan) * (1 - Math.exp(-dt * 16));
+    if (pan === was) return false;
+    for (const e of [stage, over]) e.style.setProperty('--pan', `${pan.toFixed(2)}px`);
+    return true;
+  };
 
   // ---------- Один цикл на страницу ----------
   let last = 0,
@@ -183,7 +278,9 @@ async function start(): Promise<void> {
   const spans: number[] = [];
   /** Шаг экрана: на 120 Гц кадр в 16 мс это уже пропуск, на 60 Гц норма. */
   let beat = 1 / 60;
+  let smooth = 0;
   let gust = -1;
+  let moved = false;
   const stubs = new Stubs(world, sound, say, still);
   const layers = new Layers(
     world,
@@ -204,26 +301,28 @@ async function start(): Promise<void> {
     const dt = Math.min(raw, 0.05);
     if (paste) {
       paste.t += dt / paste.time;
-      const stroke = Math.floor(paste.t * 6.5);
+      const stroke = Math.floor(paste.t * (paste.hung ? 3.5 : 6.5));
       if (stroke !== paste.stroke) {
         paste.stroke = stroke;
-        sound.paste();
+        sound.play('paste');
       }
-      world.setPaste(paste.t >= 1 ? null : paste.t);
+      world.setPaste(paste.t >= 1 ? null : paste.t, paste.hung);
       if (paste.t >= 1) endIntro();
     }
     if (gust >= 0) {
       gust += dt / 0.48;
       if (gust >= 1) {
         gust = -1;
-        sound.paste();
+        sound.play('paste');
       }
       world.setGust(gust < 0 ? null : gust);
     }
-    const peeling = layers.frame(dt);
-    // Пока лист меню едет, стена под ним замерла: весь кадр достаётся ему.
-    const busy = peeling || world.frame(dt);
-    root.classList.toggle('calm', world.calm && world.sheet < 13 && !paste);
+    const tilting = tilt(dt),
+      peeling = layers.frame(dt);
+    // Пока лист меню едет, стена под ним замерла: весь кадр достаётся ему. Разве что место под ним сменилось.
+    const busy = peeling && !moved ? true : world.frame(dt) || peeling || tilting;
+    moved = false;
+    root.classList.toggle('calm', world.calm && world.sheet < 13 && (!paste || paste.hung));
     // Подсказка нужна дважды: на первой афише и когда программа кончилась и пошли прошлые годы.
     root.classList.toggle(
       'hint',
@@ -231,6 +330,7 @@ async function start(): Promise<void> {
     );
     root.classList.toggle('at-tickets', world.calm && world.sheet === 13);
     root.classList.toggle('at-end', world.sheet === 16);
+    sound.place(world.night, world.sheet / BARE);
     if (world.sheet >= 13 && staleTicket) void ticket();
     idle = busy ? 0 : idle + 1;
     if (idle === 24) {
@@ -244,7 +344,15 @@ async function start(): Promise<void> {
       if (span > 2) {
         spans.sort((a, b) => a - b);
         beat = Math.min(beat, Math.max(1 / 125, spans[Math.floor(spans.length * 0.2)] ?? beat));
-        if ((spans[Math.floor(spans.length * 0.9)] ?? 0) > beat * 1.6) world.soften();
+        const slow = spans[Math.floor(spans.length * 0.9)] ?? 0;
+        // Заминка бывает и чужая: загрузка, соседняя вкладка. Прошла, и плотность возвращается.
+        if (slow > beat * 1.6) {
+          world.soften(true);
+          smooth = 0;
+        } else if (slow < beat * 1.25 && ++smooth > 3) {
+          world.soften(false);
+          smooth = 0;
+        }
         spans.length = span = 0;
       }
     }
@@ -269,9 +377,9 @@ async function start(): Promise<void> {
     clearTimeout(pause);
     pause = window.setTimeout(() => {
       if (touching) return;
-      world.layDown();
+      if (!world.layDown()) settleSoon();
       stir();
-    }, 260);
+    }, 130);
   };
   for (const e of ['touchstart', 'touchend', 'touchcancel'] as const)
     addEventListener(
@@ -285,13 +393,23 @@ async function start(): Promise<void> {
   addEventListener(
     'scroll',
     () => {
-      world.setStage(stageNow());
+      world.setStage(stageNow(), layers.covers);
+      moved ||= layers.covers;
+      layers.covers = false;
       if (paste) endIntro();
       settleSoon();
       stir();
     },
     { passive: true },
   );
+  // Ссылка внутри стены: рука только навелась, а афиша уже едет в память.
+  const ahead = (e: Event): void => {
+    const a = (e.target as Element).closest<HTMLAnchorElement>('a[href^="#"]');
+    const i = a ? leaves.findIndex((l) => l.id === a.hash.slice(1)) : -1;
+    if (i >= 0) world.expect(i);
+  };
+  for (const n of ['pointerover', 'pointerdown', 'focusin'] as const)
+    addEventListener(n, ahead, { passive: true });
   let width = innerWidth;
   addEventListener('resize', () => {
     // Адресная строка телефона меняет только высоту: место афиши от неё не зависит.
@@ -317,7 +435,6 @@ async function start(): Promise<void> {
     if (!paste) return;
     paste = null;
     world.setPaste(null);
-    root.classList.remove('first');
   }
   // Всё тяжёлое делаем сейчас, пока на экране неподвижная картинка: щётка, меню, шейдеры.
   if (intro) await world.loadBrush().catch(() => undefined);
@@ -327,20 +444,18 @@ async function start(): Promise<void> {
   await breath();
   await world.warm();
   root.classList.add('live');
-  // Пока грузилось, человек мог уже уйти вниз: тогда клеить у него за спиной незачем.
-  if (intro && scrollY > 8) root.classList.remove('first');
-  else if (intro) {
-    seen();
-    if (!skipped) {
-      paste = { t: 0, stroke: -1, time: 2.3 };
-      world.setPaste(0);
-    } else root.classList.remove('first');
+  ready();
+  setTimeout(healthy, 60_000);
+  // Пока грузилось, человек мог уже уйти вниз: тогда махать щёткой у него за спиной незачем.
+  if (intro) seen();
+  if (intro && scrollY < 8 && !skipped && performance.now() < LATE) {
+    // Название и даты стоят с первой краски, ждать здесь нечего: щётка приглаживает готовую афишу.
+    paste = { t: 0, stroke: -1, time: 1.15, hung: true };
+    world.setPaste(0, true);
   }
   // Вернулись на ту же стену: ветер только поддул край афиши.
-  else if (root.classList.contains('back') && scrollY < 8) {
-    gust = 0;
-    root.classList.remove('back');
-  }
+  else if (root.classList.contains('back') && scrollY < 8) gust = 0;
+  root.classList.remove('first', 'back');
   wake();
   void world.loadRest().then(() => {
     stir();
@@ -353,28 +468,36 @@ async function start(): Promise<void> {
   /** Палец у бокового края. Повёл вбок, рвём; повёл вверх или вниз, браузер листает и сам отменяет касание. */
   let pinch: { id: number; x: number; y: number; el: HTMLElement } | null = null;
   const down = (e: PointerEvent, el: HTMLElement): void => {
-    if (e.button !== 0 || held >= 0 || paste) return;
+    // Ctrl и щелчок на Mac это правая кнопка: откроется меню браузера, и отпускания страница не увидит.
+    if (e.button !== 0 || e.ctrlKey || held >= 0 || (paste && !paste.hung)) return;
+    endIntro();
     if (e.pointerType === 'touch' && el !== grip) {
       pinch = (e.target as Element).closest('.edge')
         ? { id: e.pointerId, x: e.clientX, y: e.clientY, el }
         : null;
       return;
     }
-    if (!world.grab(e.clientX, e.clientY)) return;
+    if (!world.grab(e.clientX, e.clientY - pan)) return;
     held = e.pointerId;
     el.setPointerCapture(held);
     root.style.cursor = 'grabbing';
     e.preventDefault();
     stir();
   };
-  const over = $<HTMLElement>('.over');
+  const letGo = (): void => {
+    if (held < 0) return;
+    held = -1;
+    root.style.cursor = '';
+    world.drop();
+    stir();
+  };
   over.addEventListener('pointermove', (e) => {
     if (pinch?.id !== e.pointerId) return;
     const { x, y, el } = pinch,
       dx = Math.abs(e.clientX - x);
     if (dx < 6 || dx < Math.abs(e.clientY - y) * 0.7) return;
     pinch = null;
-    if (!world.grab(x, y)) return;
+    if (!world.grab(x, y - pan)) return;
     held = e.pointerId;
     el.setPointerCapture(held);
     stir();
@@ -389,18 +512,20 @@ async function start(): Promise<void> {
     });
     for (const n of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
       el.addEventListener(n, (e) => {
-        if (e.pointerId !== held) return;
-        held = -1;
-        root.style.cursor = '';
-        world.drop();
-        stir();
+        if (e.pointerId === held) letGo();
       });
   }
+  // Меню браузера и другое окно забирают мышь молча. Бумага не должна остаться приклеенной к курсору.
+  addEventListener('contextmenu', (e) => {
+    // Долгое касание тоже присылает это событие, но палец при этом остаётся на бумаге.
+    if ((e as PointerEvent).pointerType !== 'touch') letGo();
+  });
+  addEventListener('blur', letGo);
   addEventListener(
     'pointermove',
     (e) => {
       if (e.pointerType === 'touch' && e.pointerId !== held) return;
-      world.point(e.clientX, e.clientY);
+      world.point(e.clientX, e.clientY - pan);
       stir();
     },
     { passive: true },
@@ -418,7 +543,7 @@ async function start(): Promise<void> {
   });
   again.addEventListener('click', () => {
     world.repaste();
-    sound.paste();
+    sound.play('paste');
     say.textContent = say.dataset.whole ?? '';
     grip.focus({ preventScroll: true });
     stir();
@@ -426,31 +551,53 @@ async function start(): Promise<void> {
   const touchHint = (): void => {
     if (!matchMedia('(pointer: coarse)').matches) return;
     const hint = $<HTMLElement>('.grip__hint');
+    // Те же слова уже поставил короткий скрипт в разметке, чтобы они не менялись на глазах.
     hint.textContent = hint.dataset.touch ?? '';
     grip.setAttribute('aria-label', grip.dataset.touch ?? '');
   };
   touchHint();
 
   // ---------- Остальное ----------
+  // Подвал наехал на мостовую: кнопки под ним уже не нажать, поэтому они уходят, а не торчат из-под края.
+  new IntersectionObserver(([e]) => root.classList.toggle('at-foot', e?.isIntersecting === true), {
+    rootMargin: '0px 0px -12px 0px',
+  }).observe($('.foot'));
   stubs.attach(stir);
+  // Этикетку приглаживают ладонью, корешок висит на перфорации: нажатия слышны по-разному.
+  addEventListener(
+    'pointerdown',
+    (e) => {
+      const at = e.target as Element;
+      if (at.closest('.stub')) sound.play('perf');
+      else if (at.closest('.bar a, .again, .lamp label, .line')) sound.play('tap');
+    },
+    { passive: true },
+  );
   const tongue = new Tongue(
     {
       scraps: SCRAPS,
       later: 'main .leaf, main > [role="group"] > h2, .layers',
+      soon: (to) => world.expectLang(to),
       play: (to, swap) => {
         if (paste) endIntro();
+        sound.play('roll');
         stir();
         return world.setLang(to, swap).then(stir);
       },
       after: (to) => {
         lang = to;
+        relabel();
         stubs.relabel();
         touchHint();
         staleTicket = true;
         say.textContent = root.lang === 'ru' ? 'Русская версия' : 'English version';
         stir();
       },
-      done: () => layers.relabel(),
+      done: () => {
+        relabel();
+        layers.remeasure();
+        void sticker();
+      },
     },
     still,
   );
@@ -465,13 +612,54 @@ async function start(): Promise<void> {
   });
 }
 
+/**
+ * Видеокарту могут забрать посреди страницы: телефон уснул, вкладку вытеснили, драйвер перезапустился.
+ * Стена на это время становится картинкой того же листа, а потом страница открывается заново на том же месте.
+ */
+let lost = false;
+function guard(canvas: HTMLCanvasElement, sheet: () => string): void {
+  const again = (): void => {
+    const n = losses();
+    // Третий раз за один визит: видеокарте плохо, дальше афиши живут без неё.
+    if (n > 2) fallback();
+    else if (document.hidden)
+      document.addEventListener('visibilitychange', () => location.reload(), { once: true });
+    else location.reload();
+  };
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    lost = true;
+    hang(sheet());
+    root.classList.remove('live');
+    let done = false;
+    const once = (): void => {
+      if (!done) again();
+      done = true;
+    };
+    canvas.addEventListener('webglcontextrestored', once, { once: true });
+    setTimeout(once, 3000);
+  });
+}
+
 function fallback(): void {
   root.classList.remove('gl', 'first', 'live');
+  // Без сцены страница другой высоты: место пересчитывается под неё.
+  if (scrollY > 0) back();
+  void listen();
+  const t = load('pnb:ticket', null),
+    own = $<HTMLElement>('.mine'),
+    { here = '', dates = '', city = '' } = own.dataset;
+  own.hidden = !t;
+  if (t) {
+    own.textContent = `${t.name} ${here}: ${when(t, dates)}, ${city}`;
+    for (const s of document.querySelectorAll('.leaf .stub span, .foot .stub span'))
+      s.textContent = say.dataset.yours ?? '';
+  }
   void drawTicket(
     $('.end__ticket'),
     { base, lang, portrait: false },
     scrollScraps(),
-    null,
+    t && { name: t.name, lines: [when(t, dates)], invalid: own.dataset.invalid ?? '' },
     'Post No Bills',
   );
 }
@@ -479,6 +667,7 @@ function fallback(): void {
 if (root.classList.contains('gl'))
   start().catch((e: unknown) => {
     if (import.meta.env.DEV) console.warn(e);
-    fallback();
+    // Контекст пропал посреди сборки: этим занят guard, он откроет страницу заново.
+    if (!lost) fallback();
   });
 else fallback();

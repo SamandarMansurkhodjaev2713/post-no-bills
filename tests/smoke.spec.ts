@@ -22,13 +22,32 @@ function watch(page: Page): string[] {
   return errors;
 }
 /** Ждёт стену. На машине без видеокарты сайт честно показывает афиши картинками, и проверять разрыв негде. */
-async function live(page: Page): Promise<void> {
+async function live(page: Page): Promise<number> {
   await page.waitForFunction(() => {
     const c = document.documentElement.classList;
     return c.contains('live') || !c.contains('gl');
   });
   const wall = await page.evaluate(() => document.documentElement.classList.contains('live'));
   test.skip(!wall, 'нет аппаратной графики');
+  // Процессор вместо видеокарты не всегда признаётся по имени. Жесты на кадрах по полсекунды ничего не проверяют.
+  // Стоящая стена не рисуется, поэтому на время замера водим мышью по углу.
+  const beat = await page.evaluate(async () => {
+    const f = document.querySelector('.frame')?.getBoundingClientRect() ?? new DOMRect();
+    const move = (clientX: number, clientY: number): boolean =>
+      dispatchEvent(new PointerEvent('pointermove', { clientX, clientY }));
+    const t: number[] = [];
+    for (let i = 0; i < 13; i++) {
+      move(f.right - 12 - i * 3, f.top + 12 + i * 2);
+      t.push(await new Promise<number>(requestAnimationFrame));
+    }
+    move(f.left + f.width / 2, f.bottom - 4);
+    const steps = t.slice(1).map((v, i) => v - (t[i] ?? v));
+    return steps.sort((a, b) => a - b)[6] ?? 0;
+  });
+  test.skip(beat > 90, `стену рисует процессор, кадр ${String(Math.round(beat))} мс`);
+  // Время в сцене идёт кадрами: на медленной машине тот же рывок длится дольше.
+  if (beat > 20) test.setTimeout(150_000);
+  return 15_000 + beat * 400;
 }
 const saved = (page: Page): Promise<number> =>
   page.evaluate(() =>
@@ -81,6 +100,65 @@ test('рукой срывается кусок, след остаётся пос
   expect(errors).toEqual([]);
 });
 
+test('рывок быстрее кадров рвёт до конца, а правая кнопка и ушедшее окно не держат бумагу', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'только мышь');
+  const errors = watch(page);
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  await toLeaf(page, 'thu');
+  await expect(page.locator('html')).toHaveClass(/calm/);
+  await page.waitForTimeout(500);
+  const f = await page.locator('.frame').first().boundingBox();
+  if (!f) throw new Error('нет афиши');
+  const at = (u: number, v: number): Promise<void> =>
+    page.mouse.move(f.x + f.width * u, f.y + f.height * v);
+  const held = (): Promise<string> => page.evaluate(() => document.documentElement.style.cursor);
+  await at(0.6, 0.02);
+  await page.mouse.down({ button: 'right' });
+  await at(0.5, 0.4);
+  expect(await held()).toBe('');
+  await page.mouse.up({ button: 'right' });
+  await page.keyboard.press('Escape');
+  await at(0.6, 0.02);
+  await page.mouse.down();
+  await at(0.58, 0.06);
+  expect(await held()).toBe('grabbing');
+  await page.evaluate(() => dispatchEvent(new Event('blur')));
+  expect(await held()).toBe('');
+  await page.mouse.up();
+  await page.waitForTimeout(700);
+  const before = await saved(page);
+  // Два движения и отпустил: бумага ещё не успела пойти за рукой.
+  await at(0.3, 0.02);
+  await page.mouse.down();
+  await at(0.28, 0.3);
+  await at(0.25, 0.6);
+  await page.mouse.up();
+  await expect.poll(() => saved(page)).toBe(before + 1);
+  expect(errors).toEqual([]);
+});
+
+test('прокрутка замерла посреди разрыва, и бумага уходит со слов сама, а страница стоит', async ({
+  page,
+}) => {
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  await toLeaf(page, 'sat');
+  await expect(page.locator('html')).toHaveClass(/calm/);
+  const y = await page.evaluate(() => {
+    const e = document.getElementById('sat');
+    if (!e) throw new Error('sat');
+    scrollBy({ top: e.offsetHeight * 0.55, behavior: 'instant' });
+    return scrollY;
+  });
+  await page.waitForTimeout(80);
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 4000 });
+  expect(await page.evaluate(() => scrollY)).toBe(y);
+});
+
 /** Какие годы лежат в обрывках посетителя. */
 const years = (page: Page): Promise<number[]> =>
   page.evaluate(() => {
@@ -98,15 +176,15 @@ test('долгая тяга за угол срывает все девять л�
   test.skip(isMobile, 'палец проверяется отдельно');
   const errors = watch(page);
   await page.goto('./?nointro&hour=14');
-  await live(page);
+  const wait = await live(page);
   const f = await page.locator('.frame').first().boundingBox();
   if (!f) throw new Error('нет афиши');
   await page.mouse.move(f.x + f.width - 8, f.y + 8);
   await page.mouse.down();
   await page.mouse.move(f.x + f.width * 0.2, f.y + f.height * 0.3, { steps: 40 });
   await page.mouse.up();
-  await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
-  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 15_000 });
+  await expect.poll(() => years(page), { timeout: wait }).toEqual(NINE);
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: wait });
   // Стена снова целая: заклеивать нечего.
   await expect(page.locator('.again')).toBeHidden();
   expect(await saved(page)).toBe(0);
@@ -120,7 +198,7 @@ test('палец срывает всю стену за нижний угол, о
   test.skip(!isMobile, 'только телефон');
   const errors = watch(page);
   await page.goto('./?nointro&hour=14');
-  await live(page);
+  const wait = await live(page);
   const zone = page.locator('.grip');
   expect(await zone.evaluate((e) => getComputedStyle(e).touchAction)).toBe('none');
   expect(await page.locator('main').evaluate((e) => getComputedStyle(e).touchAction)).toBe('pan-y');
@@ -154,8 +232,8 @@ test('палец срывает всю стену за нижний угол, о
     await page.waitForTimeout(20);
   }
   await fire('pointerup', x - 240, y - 360);
-  await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
-  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 15_000 });
+  await expect.poll(() => years(page), { timeout: wait }).toEqual(NINE);
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: wait });
   expect(errors).toEqual([]);
 });
 
@@ -171,7 +249,7 @@ for (const [width, height] of [
     test.skip(isMobile, 'только мышь');
     await page.setViewportSize({ width, height });
     await page.goto('./?nointro&hour=14');
-    await live(page);
+    const wait = await live(page);
     await expect(page.locator('html')).toHaveClass(/calm/);
     // Веер угла раскрылся под мышью и не должен накрыть ни афишу, ни язык.
     await page.locator('.corner').hover();
@@ -195,20 +273,20 @@ for (const [width, height] of [
     await page.mouse.down();
     for (let i = 1; i <= 30; i++) await page.mouse.move(x - i * 34, y + i * 8);
     await page.mouse.up();
-    await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
+    await expect.poll(() => years(page), { timeout: wait }).toEqual(NINE);
   });
 
 test('клавиатурой: сорвать лист, оторвать корешок, дойти до кассы', async ({ page }) => {
   const errors = watch(page);
   await page.goto('./?nointro&hour=14');
-  await live(page);
+  const wait = await live(page);
   await page.locator('.grip').focus();
   await page.keyboard.press('Enter');
-  await expect.poll(() => saved(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect.poll(() => saved(page), { timeout: wait }).toBeGreaterThan(0);
   // Второе нажатие рвёт стену целиком: мышь для этого не нужна.
-  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: 15_000 });
+  await expect(page.locator('html')).toHaveClass(/calm/, { timeout: wait });
   await page.keyboard.press('Enter');
-  await expect.poll(() => years(page), { timeout: 15_000 }).toEqual(NINE);
+  await expect.poll(() => years(page), { timeout: wait }).toEqual(NINE);
   await toLeaf(page, 'tickets');
   const stub = page.locator('.tab').nth(1);
   await expect(stub).toBeVisible();
@@ -228,6 +306,7 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   await page.goto('./tickets/');
   const pay = page.locator('form [type=submit]');
   await pay.click();
+  await expect(pay).toHaveText('Add a ticket');
   await expect(page.locator('#e-qty')).toBeVisible();
   await expect(page.locator('#e-name')).toBeVisible();
   await expect(page.locator('#e-email')).toBeVisible();
@@ -248,6 +327,8 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   await pay.click();
   await expect(page.locator('.done')).toBeVisible();
   await expect(page.locator('.done__sum')).toHaveText('Saturday 12 June, €38');
+  // Место сменилось под листом: доезжать до верха странице не нужно.
+  expect(await page.evaluate(() => scrollY)).toBe(0);
   // Сорванная квитанция падает за край экрана и не оставляет под собой пустой страницы.
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollHeight - innerHeight))
@@ -266,13 +347,14 @@ test('языки: без перезагрузки, на том же месте, 
     document.documentElement.dataset.same = '1';
     return scrollY;
   });
-  await page.locator('.lang').click();
+  // С клавиатуры: Safari на Mac не отдаёт фокус ссылке, по которой щёлкнули мышью.
+  await page.locator('.lang:not([data-was])').press('Enter');
   await expect(page).toHaveURL(/\/ru\/\?nointro=?&hour=14$/);
   await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
   await expect(page.locator('html')).toHaveAttribute('data-same', '1');
   await expect(page.locator('#y2024 h3')).toContainText('Нет. Нет. Нет. Да.');
   await expect(page).toHaveTitle(/Роттердам/);
-  await expect(page.locator('.lang')).toBeFocused();
+  await expect(page.locator('.lang:not([data-was])')).toBeFocused();
   expect(Math.abs((await page.evaluate(() => scrollY)) - y)).toBeLessThan(3);
   expect(await page.evaluate(() => localStorage.getItem('pnb:lang'))).toBe('ru');
   await expect(page.locator('.roll')).toHaveCount(0);
@@ -282,6 +364,162 @@ test('языки: без перезагрузки, на том же месте, 
   expect(errors).toEqual([]);
 });
 
+test('«Назад» и обновление возвращают на то же место, а не к якорю', async ({ page }) => {
+  await page.goto('./?nointro&hour=14');
+  await page.evaluate(() => (location.hash = '#map'));
+  await page.waitForTimeout(400);
+  const far = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
+  const back = (y: number, why: string): Promise<void> =>
+    expect(async () => {
+      const [now, seen] = await page.evaluate(() => [
+        scrollY,
+        `${location.href} ${JSON.stringify(history.state)} ${String(history.length)}`,
+      ]);
+      expect(Math.abs(Number(now) - y), `${why}: ${String(seen)}`).toBeLessThan(6);
+    }).toPass({ timeout: 5000 });
+  for (const y of [0, Math.round(far * 0.37), far]) {
+    const say = (s: string): string => `${s}, место ${String(y)}`;
+    await page.evaluate((top) => {
+      scrollTo({ top, behavior: 'instant' });
+    }, y);
+    await page.waitForTimeout(300);
+    await page.goto('./tickets/');
+    await page.goBack();
+    await back(y, say('из кассы'));
+    await page.reload();
+    await back(y, say('после обновления'));
+    await page.locator('.lang:not([data-was])').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+    await expect(page.locator('.lang:not([data-was])')).not.toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(() => {
+      scrollTo({ top: 900, behavior: 'instant' });
+    });
+    await page.waitForTimeout(300);
+    await page.goBack();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await back(y, say('после смены языка'));
+    await expect(page.locator('.lang:not([data-was])')).not.toHaveAttribute('aria-busy', 'true');
+  }
+  // Пункт шапки это обычный якорь: «Назад» возвращает туда, откуда ушли.
+  await page.evaluate(() => {
+    scrollTo({ top: 1200, behavior: 'instant' });
+  });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    document.querySelector<HTMLAnchorElement>('nav a[href="#map"]')?.click();
+  });
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(2000);
+  await page.goBack();
+  await back(1200, 'после якоря');
+});
+
+test('значок вкладки и картинки не теряются после смены языка', async ({ page }) => {
+  const lost: string[] = [];
+  page.on('response', (r) => {
+    if (r.status() >= 400) lost.push(r.url());
+  });
+  await page.goto('./?nointro&hour=14');
+  await page.waitForTimeout(800);
+  for (const to of ['ru', 'en']) {
+    await page.locator('.lang:not([data-was])').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', to);
+    await expect(page.locator('.lang:not([data-was])')).not.toHaveAttribute('aria-busy', 'true');
+    const icon = await page.evaluate(
+      () => document.querySelector<HTMLLinkElement>('link[rel=icon]')?.href ?? '',
+    );
+    expect((await page.request.get(icon)).headers()['content-type']).toContain('svg');
+  }
+  expect(lost).toEqual([]);
+});
+
+test('ни один адрес не ведёт мимо сайта, пока меняется язык', async ({ page, baseURL }) => {
+  // Сайт живёт в папке, как на GitHub: лишний шаг вверх здесь уже шаг наружу.
+  const site = new URL(baseURL ?? ''),
+    folder = '/somebody/post-no-bills/',
+    outside: string[] = [];
+  page.on('request', (r) => {
+    const { protocol, pathname } = new URL(r.url());
+    if (/^http/.test(protocol) && !pathname.startsWith(folder)) outside.push(pathname);
+  });
+  page.on('response', (r) => {
+    if (r.status() >= 400) outside.push(`${String(r.status())} ${r.url()}`);
+  });
+  await page.route(`**${folder}**`, async (route) => {
+    const url = new URL(route.request().url());
+    url.pathname = site.pathname + url.pathname.slice(folder.length);
+    await route.fulfill({ response: await route.fetch({ url: url.href }) });
+  });
+  const addresses = (): Promise<string[]> =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('body [href], body [src], body [srcset]')].map((e) => {
+        const to =
+          e.getAttribute('srcset') ?? e.getAttribute('src') ?? e.getAttribute('href') ?? '';
+        return new URL(to, document.baseURI).pathname;
+      }),
+    );
+  for (const file of ['', 'tickets/']) {
+    await page.goto(`${site.origin}${folder}${file}?nointro&hour=14&lang=en`);
+    const html = page.locator('html'),
+      link = page.locator('.lang:not([data-was])');
+    // Дальше язык меняется на месте. Там, где стены нет, это обычная ссылка, и проверять нечего.
+    await page.waitForFunction(() => {
+      const c = document.documentElement.classList;
+      return document.body.matches('.shop') || c.contains('live') || !c.contains('gl');
+    });
+    await page.waitForTimeout(400);
+    if (!file && !(await html.evaluate((e) => e.classList.contains('live')))) continue;
+    const english = await addresses();
+    await page.evaluate((root) => {
+      const strays = new Set<string>();
+      Object.assign(window, { strays });
+      const look = (): void => {
+        for (const a of document.querySelectorAll('a'))
+          if (a.protocol !== 'mailto:' && !a.pathname.startsWith(root)) strays.add(a.href);
+        requestAnimationFrame(look);
+      };
+      look();
+    }, folder);
+    for (const to of ['ru', 'en', 'ru', 'en']) {
+      await link.click();
+      await expect(html).toHaveAttribute('lang', to);
+      await expect(link).not.toHaveAttribute('aria-busy', 'true');
+    }
+    // Слова сменились четыре раза подряд, а кнопки те же и живые.
+    if (file) {
+      await page.locator('.qty button').last().click();
+      await expect(page.locator('.qty output').last()).toHaveText('1');
+    }
+    // Старые наклейки улетели, лишнего на странице не осталось.
+    await expect(page.locator('[data-was]')).toHaveCount(0);
+    expect(new URL(page.url()).pathname).toBe(folder + file);
+    expect(await addresses()).toEqual(english);
+    expect(
+      await page.evaluate(() => [...(window as unknown as { strays: string[] }).strays]),
+    ).toEqual([]);
+  }
+  expect(outside).toEqual([]);
+});
+
+test('язык: адрес меняется в том же щелчке, второй щелчок и «Назад» возвращают прежний', async ({
+  page,
+}) => {
+  await page.goto('./?nointro&hour=14');
+  await page.waitForTimeout(800);
+  const link = page.locator('.lang:not([data-was])');
+  const path = (): string => new URL(page.url()).pathname;
+  await link.click();
+  await expect.poll(path).toMatch(/\/ru\/$/);
+  await link.click();
+  await expect(link).not.toHaveAttribute('aria-busy', 'true');
+  await expect.poll(path).not.toMatch(/\/ru\/$/);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await link.click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
+  await page.goBack();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  expect(path()).not.toMatch(/\/ru\/$/);
+});
+
 test('касса: смена языка не стирает форму и переводит ошибки', async ({ page }) => {
   await page.goto('./tickets/');
   await page.locator('[data-k=four][data-n="1"]').click();
@@ -289,7 +527,7 @@ test('касса: смена языка не стирает форму и пер
   await page.locator('form [type=submit]').click();
   await expect(page.locator('#e-email')).toBeVisible();
   const before = await page.locator('#e-email').textContent();
-  await page.locator('.lang').click();
+  await page.locator('.lang:not([data-was])').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
   await expect(page.locator('#name')).toHaveValue('Vera');
   await expect(page.locator('#q-four')).toHaveText('1');
@@ -330,11 +568,145 @@ test('внизу страницы подпись к билету не заход
   expect(cap.y).toBeGreaterThan(bar.y + bar.height);
 });
 
+test('звук молчит сам, включается одной кнопкой и помнит выбор', async ({ page }) => {
+  await page.addInitScript(() => {
+    const Real = window.AudioContext;
+    const w = window as unknown as { made: number };
+    w.made = 0;
+    window.AudioContext = class extends Real {
+      constructor(o?: AudioContextOptions) {
+        super(o);
+        w.made++;
+      }
+    };
+  });
+  const made = (): Promise<number> =>
+    page.evaluate(() => (window as unknown as { made: number }).made);
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  const ear = page.locator('.ear');
+  await expect(ear).toHaveAttribute('aria-pressed', 'false');
+  expect(await made()).toBe(0);
+  await ear.click();
+  await expect(ear).toHaveAttribute('aria-pressed', 'true');
+  await expect(ear).toHaveAttribute('aria-label', 'Turn the sound off');
+  await expect.poll(made).toBe(1);
+  // На следующей странице звук ждёт первого касания, но кнопка уже честно говорит, что он включён.
+  await page.goto('./tickets/');
+  await expect(ear).toHaveAttribute('aria-pressed', 'true');
+  expect(await made()).toBe(0);
+  await ear.click();
+  await expect(ear).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('видеокарту отобрали посреди страницы: стена возвращается на то же место', async ({
+  page,
+}) => {
+  await page.goto('./?nointro&hour=14');
+  const wait = await live(page);
+  await toLeaf(page, 'y2024');
+  const y = await page.evaluate(() => {
+    document.documentElement.dataset.same = '1';
+    return scrollY;
+  });
+  await page.evaluate(() => {
+    const gl = document.querySelector<HTMLCanvasElement>('.stage canvas')?.getContext('webgl2');
+    const x = gl?.getExtension('WEBGL_lose_context');
+    x?.loseContext();
+    setTimeout(() => x?.restoreContext(), 300);
+  });
+  await expect(page.locator('html')).not.toHaveAttribute('data-same', '1', { timeout: wait });
+  await live(page);
+  await expect.poll(() => page.evaluate((v) => Math.abs(scrollY - v), y)).toBeLessThan(60);
+});
+
+test('одна осечка при запуске не отнимает стену', async ({ page }) => {
+  // Видеокарта занята и первый раз отказывает, а один файл обрывается на полпути.
+  await page.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.getContext;
+    let first = true;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...a: unknown[]) {
+      if (a[0] === 'webgl2' && first) {
+        first = false;
+        return null;
+      }
+      return Reflect.apply(real, this, a) as RenderingContext | null;
+    } as typeof real;
+  });
+  let cut = 0;
+  await page.route('**/tex/*.webp', (r) => (cut++ === 1 ? r.abort() : r.continue()));
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  await expect(page.locator('html')).toHaveClass(/gl/);
+  expect(cut).toBeGreaterThan(1);
+});
+
+test('рупор есть и работает на каждой странице', async ({ page }) => {
+  for (const path of ['./', './ru/', './tickets/', './ru/tickets/', './404.html', './?nogl']) {
+    await page.goto(path);
+    const ear = page.locator('.ear');
+    await expect(ear, path).toBeVisible();
+    await expect(ear, path).toHaveAttribute('aria-pressed', 'false');
+    await ear.click();
+    await expect(ear, path).toHaveAttribute('aria-pressed', 'true');
+    await ear.click();
+    await expect(ear, path).toHaveAttribute('aria-pressed', 'false');
+  }
+});
+
 test('404 говорит, что случилось, и возвращает к стене', async ({ page }) => {
   await page.goto('./404.html');
   await expect(page.locator('h1')).toBeVisible();
   await page.locator('.lost__txt a').click();
   await expect(page.locator('h1')).toHaveText('Post No Bills');
+});
+
+for (const [path, lang, title] of [
+  ['ru/nope/deep', 'ru', /Тут ничего/],
+  ['nope/deep/er', 'en', /Nothing pasted/],
+] as const)
+  test(`неверный адрес /${path}: страница целая и на своём языке`, async ({ page }) => {
+    // Хостинг отдаёт 404.html по любому адресу, предпросмотр так не умеет.
+    const body = await (await page.request.get('./404.html')).text();
+    await page.route(`**/${path}`, (r) =>
+      r.fulfill({ status: 404, contentType: 'text/html; charset=utf-8', body }),
+    );
+    await page.goto(`./${path}`);
+    await expect(page.locator('html')).toHaveAttribute('lang', lang);
+    await expect(page).toHaveTitle(title);
+    await expect(page.locator('h1')).toHaveCSS('font-family', /League/);
+    await page.locator('.lost__txt a').click();
+    await expect(page).toHaveURL(lang === 'ru' ? /\/ru\/$/ : /[^u]\/$/);
+  });
+
+test('купленный билет меняет стену и кассу: имя на афише, второй раз не продают', async ({
+  page,
+}) => {
+  await page.goto('./tickets/');
+  await page.locator('[data-k=four][data-n="1"]').click();
+  await page.locator('#name').fill('Vera Klimova');
+  await page.locator('#email').fill('vera@example.com');
+  await page.locator('button[type=submit]').click();
+  await expect(page.locator('.done')).toBeVisible();
+  for (const [path, words] of [
+    ['./?nointro&hour=14', 'will be here'],
+    ['./ru/?nointro&hour=14', 'будет здесь'],
+  ] as const) {
+    await page.goto(path);
+    await live(page);
+    await expect(page.locator('.mine')).toContainText(`Vera Klimova ${words}`);
+    await expect(page.locator('.tab').first()).toBeDisabled();
+    await expect(page.locator('.go')).toHaveAttribute('href', /tickets\/$/);
+  }
+  // Касса открывается сразу на билете.
+  await page.goto('./tickets/');
+  await expect(page.locator('.done')).toBeVisible();
+  await expect(page.locator('form')).toBeHidden();
+  await page.locator('.anew').click();
+  await expect(page.locator('form')).toBeVisible();
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  await expect(page.locator('.mine')).toBeHidden();
 });
 
 test('без WebGL все афиши и тексты на месте', async ({ page }) => {
@@ -363,10 +735,10 @@ test('сокращённое движение: разрыв и обрывки в
   const page = await context.newPage();
   const errors = watch(page);
   await page.goto(`${baseURL ?? ''}?hour=14`);
-  await live(page);
+  const wait = await live(page);
   await page.locator('.grip').focus();
   await page.keyboard.press('Enter');
-  await expect.poll(() => saved(page), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect.poll(() => saved(page), { timeout: wait }).toBeGreaterThan(0);
   await expect
     .poll(() =>
       page.evaluate(() => ['land', 'port'].some((f) => localStorage.getItem(`pnb:scraps:${f}`))),
@@ -390,10 +762,10 @@ test('запрет хранилища ничего не ломает', async ({ 
       });
   });
   await page.goto('./?hour=14&nointro');
-  await live(page);
+  const wait = await live(page);
   await page.locator('.grip').focus();
   await page.keyboard.press('Enter');
-  await expect(page.locator('.again')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.again')).toBeVisible({ timeout: wait });
   await page.goto('./tickets/');
   await page.locator('[data-k=four][data-n="1"]').click();
   await expect(page.locator('#total')).toHaveText('€96');

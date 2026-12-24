@@ -588,90 +588,155 @@
     return p.c;
   };
 
-  // 2021. Крапива проросла сквозь буквы.
+  /** Поле расстояний до запечатанного: грубая сетка, два прохода. Возвращает расстояние в точках афиши. */
+  const clearance = (W, H, draw) => {
+    const K = 5, w = Math.ceil(W / K), h = Math.ceil(H / K), c = mk(w, h), g = c.getContext('2d', { willReadFrequently: true });
+    g.scale(1 / K, 1 / K);
+    draw(g);
+    const px = g.getImageData(0, 0, w, h).data, d = new Float32Array(w * h);
+    for (let i = 0; i < d.length; i++) d[i] = px[i * 4 + 3] > 90 ? 0 : 1e6;
+    const see = (i, x, y, dx, dy, k) => { if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h) d[i] = Math.min(d[i], d[i + dx + dy * w] + k); };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; see(i, x, y, -1, 0, 1); see(i, x, y, 0, -1, 1); see(i, x, y, -1, -1, 1.414); see(i, x, y, 1, -1, 1.414); }
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) { const i = y * w + x; see(i, x, y, 1, 0, 1); see(i, x, y, 0, 1, 1); see(i, x, y, 1, 1, 1.414); see(i, x, y, -1, 1, 1.414); }
+    return (x, y) => d[clamp(Math.round(y / K), 0, h - 1) * w + clamp(Math.round(x / K), 0, w - 1)] * K;
+  };
+
+  // 2021. Крапива растёт вокруг букв: стебель обходит их, лист раскрывается ровно настолько, сколько ему оставили.
   art.y2021 = (T, W, H, P) => {
-    const Y = T.years[5], p = new Print(W, H, '#efeee0'), AC = '#c9d400', DG = '#12402e';
+    const Y = T.years[5], p = new Print(W, H, '#efeee0'), AC = '#c9d400', MID = '#a5b400', DG = '#12402e';
     p.ink(AC, (g) => p.flood(g));
     const s = up(Y.line.replace('.', '')).split(' ');
-    p.ink(DG, (g) => {
+    const words = (g) => {
       if (P) {
-        box(g, s[0], F.yng, 52, 90, W - 104, 330, { sx: 1.2 });
-        box(g, s[1], F.yng, 52, 470, W - 104, 330, { sx: 1.2 });
+        box(g, s[0], F.yng, 62, 96, W - 124, 300, { sx: 1.24, ax: 0.5 });
+        box(g, s[1], F.yng, 62, 560, W - 124, 300, { sx: 1.24, ax: 0.5 });
       } else {
-        box(g, s[0], F.yng, 70, 74, W - 140, 480, { sx: 1.16 });
-        box(g, s[1], F.yng, 70, 610, W - 140, 440, { sx: 1.16 });
+        box(g, s[0], F.yng, 150, 84, W - 300, 386, { sx: 1.16, ax: 0.5 });
+        box(g, s[1], F.yng, 150, 560, W - 300, 322, { sx: 1.16, ax: 0.5 });
       }
-    });
-    const R = rng(2021);
-    const leaf = (g, x, y, a, l) => {
-      g.save();
-      g.translate(x, y);
-      g.rotate(a);
-      const n = 9, hw = l * 0.3;
-      g.beginPath();
-      g.moveTo(0, 0);
-      const side = (q) => {
-        for (let i = 1; i <= n; i++) {
-          const t = i / n, w = hw * Math.sin(Math.pow(t, 0.62) * Math.PI) * q;
-          g.lineTo(l * (t - 0.045), w * 1.16);
-          g.lineTo(l * (t - 0.012), w * 0.86);
-        }
-        g.lineTo(l, 0);
-      };
-      side(1);
-      const pts = [];
-      for (let i = n; i >= 1; i--) {
-        const t = i / n, w = -hw * Math.sin(Math.pow(t, 0.62) * Math.PI);
-        pts.push([l * (t - 0.012), w * 0.86], [l * (t - 0.045), w * 1.16]);
-      }
-      pts.forEach((q) => g.lineTo(...q));
-      g.closePath();
-      g.restore();
     };
-    const plants = (P ? [[60, 0.5], [250, 0.3], [470, 0.4], [690, 0.62], [860, 0.42]] : [[70, 0.55], [330, 0.27], [600, 0.5], [860, 0.24], [1330, 0.36], [1650, 0.6], [1960, 0.94]]);
-    const all = [];
-    for (const [x, hh] of plants) {
-      const h = hh * H, bend = (R() - 0.5) * 160, n = Math.floor(h / (P ? 92 : 104));
-      const pt = (t) => [x + Math.sin(t * 2.2) * bend, H - 10 - h * t];
-      all.push({ stem: pt, h });
-      for (let i = 0; i < n; i++) {
-        const t = (i + 0.7) / n, [lx, ly] = pt(t), l = (P ? 170 : 215) * (1 - t * 0.62) * (0.8 + R() * 0.4);
-        for (const q of [1, -1]) all.push({ leaf: [lx, ly, q > 0 ? -0.35 - R() * 0.5 : Math.PI + 0.35 + R() * 0.5, l] });
+    const bw = P ? W - 124 : 1130, bh = P ? 318 : 172, bx = (W - bw) / 2, by = P ? H - bh - 74 : H - bh - 60;
+    const free = clearance(W, H, (g) => { words(g); g.fillRect(bx, by, bw, bh); });
+    const R = rng(2021);
+    const edge = (x, y) => Math.min(x - 26, W - 26 - x, y - 26, H - 26 - y);
+    const room = (x, y) => Math.min(free(x, y), edge(x, y) + 12);
+
+    const shape = (l) => {
+      const n = 9, hw = l * 0.3, up_ = [], down = [];
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, w = hw * Math.sin(Math.pow(t, 0.62) * Math.PI);
+        up_.push([l * (t - 0.045), w * 1.16], [l * (t - 0.012), w * 0.86]);
+        down.unshift([l * (t - 0.012), -w * 0.86], [l * (t - 0.045), -w * 1.16]);
+      }
+      return [[0, 0], ...up_, [l, 0], ...down];
+    };
+    const place = ([x, y, a, l]) => shape(l).map(([u, v]) => [x + u * Math.cos(a) - v * Math.sin(a), y + u * Math.sin(a) + v * Math.cos(a)]);
+    // Лист укорачиваем, пока он не перестанет задевать букву.
+    const fits = (x, y, a, want, gap, least) => {
+      for (let l = want; l > least; l *= 0.88) if (place([x, y, a, l]).every(([u, v]) => room(u, v) > gap)) return [x, y, a, l];
+      return null;
+    };
+
+    const stems = [], leaves = [], behind = [];
+    /** Побег: на каждом шаге смотрит веером вперёд и выбирает, где просторнее, но тянется к свету. */
+    const grow = (x, y, a, far, big) => {
+      const step = 13, line = [[x, y]];
+      let side = R() < 0.5 ? 1 : -1, since = 40;
+      for (let gone = 0; gone < far; gone += step) {
+        let best = null, score = -1e9;
+        for (let k = -5; k <= 5; k++) {
+          const b = a + k * 0.13, u = x + Math.cos(b) * 34, v = y + Math.sin(b) * 34, c = Math.min(room(u, v), room(x + Math.cos(b) * 16, y + Math.sin(b) * 16));
+          if (c < 13) continue;
+          const q = Math.min(c, 62) * 0.032 - Math.sin(b) * 0.62 - Math.abs(k) * 0.07 + (R() - 0.5) * 0.2;
+          if (q > score) { score = q; best = b; }
+        }
+        if (best === null) break;
+        a = best;
+        x += Math.cos(a) * step;
+        y += Math.sin(a) * step;
+        line.push([x, y]);
+        since += step;
+        const young = 1 - gone / far, want = big * (0.42 + 0.58 * young) * (0.82 + R() * 0.36);
+        if (since > (P ? 40 : 44) + want * 0.13) {
+          since = 0;
+          for (const q of [side, -side]) {
+            const f = fits(x, y, a + q * (0.86 + R() * 0.42), want, 15, 26);
+            if (f) leaves.push(f);
+          }
+          side = -side;
+        }
+      }
+      const tip = fits(x, y, a, big * 0.42, 13, 18);
+      if (tip) leaves.push(tip);
+      if (line.length > 3) stems.push(line);
+      return line;
+    };
+    const floor = P ? H - 34 : H - 34, starts = P
+      ? [[44, -1.45, 1], [W - 44, -1.7, 1], [150, -1.5, 0.5], [W - 160, -1.6, 0.5], [W / 2 - 60, -1.6, 0.4], [W / 2 + 90, -1.5, 0.4]]
+      : [[70, -1.4, 1], [W - 70, -1.75, 1], [180, -1.5, 1], [W - 190, -1.6, 1], [300, -1.35, 0.8], [W - 310, -1.8, 0.8], [410, -1.5, 0.6], [W - 420, -1.65, 0.6]];
+    for (const [x, a, k] of starts) {
+      const line = grow(x, floor, a, H * 1.25 * k, P ? 138 : 158);
+      // С главного стебля уходят боковые побеги, они и заполняют щели между буквами.
+      for (let i = 14; i < line.length - 4; i += 11 + Math.floor(R() * 8)) {
+        const [u, v] = line[i], b = Math.atan2(line[i + 1][1] - v, line[i + 1][0] - u);
+        grow(u, v, b + (R() < 0.5 ? -1 : 1) * (0.7 + R() * 0.5), 180 + R() * 420, P ? 92 : 108);
       }
     }
-    const each = (g, f) => all.forEach((q) => (q.leaf ? f(q.leaf) : null));
-    const stems = (g, w) => all.forEach((q) => {
-      if (!q.stem) return;
+    // Поросль над вывеской с именами: там между словом и бумажной полосой ничего нет.
+    for (let i = 0; i < (P ? 9 : 13); i++) grow(bx + ((i + 0.5) / (P ? 9 : 13)) * bw, by - 14, -1.57 + (R() - 0.5) * 0.7, (P ? 150 : 60) + R() * (P ? 190 : 120), P ? 104 : 84);
+    // Дальние листья тоном темнее фона. Они за буквами и им не мешают.
+    for (let i = 0; i < (P ? 60 : 96); i++) {
+      const x = 30 + R() * (W - 60), y = H * (0.1 + 0.9 * Math.pow(R(), 0.6));
+      behind.push([x, y, -1.57 + (R() - 0.5) * 2.4, (P ? 130 : 170) * (0.5 + R() * 0.7)]);
+    }
+    const draw = (g, l) => {
       g.beginPath();
-      for (let i = 0; i <= 20; i++) g.lineTo(...q.stem(i / 20));
-      g.lineWidth = w;
-      g.stroke();
+      place(l).forEach(([u, v], i) => (i ? g.lineTo(u, v) : g.moveTo(u, v)));
+      g.closePath();
+    };
+    const trail = (g, w0, w1) => stems.forEach((q) => {
+      for (let i = 1; i < q.length; i++) {
+        g.lineWidth = w0 + (w1 - w0) * (i / q.length);
+        g.beginPath();
+        g.moveTo(...q[i - 1]);
+        g.lineTo(...q[i]);
+        g.stroke();
+      }
     });
-    // Сначала просвет вокруг листьев, потом сами листья: печатник оставил припуск.
-    p.ink(AC, (g) => { stems(g, 30); each(g, (l) => { leaf(g, ...l); g.fill(); g.lineWidth = 20; g.stroke(); }); }, { mode: 'source-over', wear: 0.3 });
+    const inside = (g) => { g.beginPath(); g.rect(22, 22, W - 44, H - 44); g.clip(); };
+    p.ink(MID, (g) => { inside(g); behind.forEach((l) => { draw(g, l); g.fill(); }); }, { wear: 0.5, mode: 'source-over', alpha: 0.75 });
+    p.ink(DG, words);
     p.ink(DG, (g) => {
-      stems(g, 10);
-      each(g, (l) => { leaf(g, ...l); g.fill(); });
-      g.globalCompositeOperation = 'destination-out';
-      each(g, ([x, y, a, l]) => {
+      inside(g);
+      g.lineCap = 'round';
+      trail(g, 11, 4);
+      // Каждый следующий лист ложится поверх прежних, между ними остаётся светлая кромка.
+      for (const l of leaves) {
+        draw(g, l);
+        g.globalCompositeOperation = 'destination-out';
+        g.lineWidth = 9;
+        g.stroke();
+        g.globalCompositeOperation = 'source-over';
+        g.fill();
+        const [x, y, a, n] = l;
         g.save();
         g.translate(x, y);
         g.rotate(a);
-        g.lineWidth = 3.4;
+        g.globalCompositeOperation = 'destination-out';
+        g.lineWidth = Math.max(1.8, n * 0.02);
         g.beginPath();
-        g.moveTo(l * 0.04, 0);
-        g.lineTo(l * 0.9, 0);
-        for (let i = 1; i < 6; i++) for (const q of [1, -1]) { g.moveTo(l * i * 0.145, 0); g.lineTo(l * (i * 0.145 + 0.12), q * l * 0.17 * Math.sin(i * 0.52)); }
+        g.moveTo(n * 0.04, 0);
+        g.lineTo(n * 0.9, 0);
+        for (let i = 1; i < 6; i++) for (const q of [1, -1]) { g.moveTo(n * i * 0.145, 0); g.lineTo(n * (i * 0.145 + 0.12), q * n * 0.17 * Math.sin(i * 0.52)); }
         g.stroke();
         g.restore();
-      });
+      }
     }, { dx: 2, dy: 2 });
-    // Подпись на бумажной ленте, иначе она теряется в листве.
-    const bw = P ? W - 104 : 1010, bh = P ? 330 : 204, bx = P ? 52 : W - bw - 70, by = P ? H - bh - 70 : H - bh - 66;
+    // Подпись на бумажной полосе: листва обходит и её.
     p.ink('#efeee0', (g) => g.fillRect(bx, by, bw, bh), { mode: 'source-over' });
     p.ink(DG, (g) => {
-      row(g, Y.dates, F.yng, P ? 56 : 60, bx + 28, by + (P ? 68 : 70), bw - 56);
-      para(g, names(Y.acts), F.yng, P ? 46 : 42, bx + 28, by + (P ? 98 : 90), bw - 56, 1.2);
+      row(g, Y.dates, F.yng, P ? 56 : 56, bx + 28, by + (P ? 68 : 62), bw - 56);
+      para(g, names(Y.acts), F.yng, P ? 44 : 38, bx + 28, by + (P ? 98 : 80), bw - 56, 1.18);
     });
     return p.c;
   };

@@ -1,3 +1,5 @@
+import { bring } from '../bring.ts';
+
 /** Копии одной афиши от крупной к мелкой, готовые к заливке: байты, а не картинки. */
 export interface Print {
   levels: { w: number; h: number; data: Uint8Array<ArrayBuffer> }[];
@@ -11,9 +13,7 @@ export interface Order {
 
 /** Распаковка, чтение пикселей и уменьшенные копии: на большом листе это около 40 мс счёта. */
 export async function press({ url, w, h, levels }: Order): Promise<Print> {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${r.status} ${url}`);
-  const bmp = await createImageBitmap(await r.blob(), {
+  const bmp = await createImageBitmap(await bring(url), {
     colorSpaceConversion: 'none',
     premultiplyAlpha: 'none',
     resizeWidth: w,

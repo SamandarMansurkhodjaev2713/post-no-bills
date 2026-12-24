@@ -8,11 +8,13 @@ export interface RipTarget {
   above: number[];
 }
 
-type Phase = 'held' | 'spring' | 'hanging' | 'finishing' | 'loose';
+type Phase = 'held' | 'flung' | 'spring' | 'hanging' | 'finishing' | 'loose';
 
 /** Сколько надо протащить бумагу, прежде чем клей сдастся. */
 const GIVE = 0.1;
 const MIN_PIECE = 0.24;
+/** Дёрнули и отпустили раньше, чем бумага пошла за рукой: столько секунд она ещё догоняет. */
+const FLING = 0.45;
 
 /**
  * Полоса, которую рвут прямо сейчас. Палец держит точку grip; линия сгиба идёт следом,
@@ -35,6 +37,7 @@ export class Rip {
   private slipping = false;
   private readonly seed: number;
   private finish = 0;
+  private flung = 0;
 
   constructor(
     readonly target: RipTarget,
@@ -111,7 +114,13 @@ export class Rip {
   update(dt: number, time: number): void {
     this.speed = 0;
     if (this.phase === 'held') this.pull(dt);
-    else if (this.phase === 'finishing') {
+    else if (this.phase === 'flung') {
+      this.pull(dt);
+      this.flung += dt;
+      const { phase } = this as { phase: Phase };
+      if (phase === 'flung' && (this.flung > FLING || (this.flung > 0.12 && !this.slipping)))
+        this.phase = this.length > MIN_PIECE ? 'finishing' : 'spring';
+    } else if (this.phase === 'finishing') {
       this.finish += dt / 0.26;
       const step = dt * 1.7 * (1 - this.finish * 0.5);
       this.speed = 1.2;
@@ -192,7 +201,16 @@ export class Rip {
 
   release(): void {
     if (this.phase !== 'held') return;
-    this.phase = this.length > MIN_PIECE ? 'finishing' : 'spring';
+    const far = Math.hypot(this.finger[0] - this.grip[0], this.finger[1] - this.grip[1]);
+    if (far > MIN_PIECE && far > this.length * 1.6) this.phase = 'flung';
+    else this.phase = this.length > MIN_PIECE ? 'finishing' : 'spring';
+  }
+  /** За стену взялись снова, а прошлый кусок ещё доделывается: отпускаем его сразу. */
+  hurry(): void {
+    if (this.length > MIN_PIECE) {
+      this.open();
+      this.phase = 'loose';
+    } else this.phase = 'spring';
   }
 
   resume(finger: V2): void {

@@ -1,7 +1,38 @@
 import { breath } from '../breath.ts';
+import { bring } from '../bring.ts';
 
 /** Тонкая обёртка над WebGL 2: программа с кэшем адресов, сетка, текстуры. */
 export type Uniform = number | readonly number[] | Float32Array;
+
+/**
+ * Видеокарта после сна или под чужой нагрузкой отказывает раз и через секунду соглашается, поэтому просим трижды.
+ * Процессор рисует эту стену по полсекунды на кадр: такой контекст не берём, лучше сразу отдать афиши картинками.
+ */
+export async function openGl(canvas: HTMLCanvasElement): Promise<WebGL2RenderingContext | null> {
+  const ask = (strict: boolean): WebGL2RenderingContext | null =>
+    canvas.getContext('webgl2', {
+      // Сглаживание и глубина живут в своём буфере кадра, второй раз холсту они не нужны.
+      antialias: false,
+      depth: false,
+      stencil: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+      failIfMajorPerformanceCaveat: strict,
+    });
+  for (const pause of [200, 500, 0]) {
+    const gl = ask(true);
+    if (gl && !gl.isContextLost()) return soft(gl) ? null : gl;
+    if (pause) await new Promise((done) => setTimeout(done, pause));
+  }
+  const gl = ask(false);
+  return gl && !soft(gl) ? gl : null;
+}
+/** Видеокарты нет, рисует процессор: стена шла бы рывками, картинками честнее. Не каждый браузер об этом предупреждает. */
+function soft(gl: WebGL2RenderingContext): boolean {
+  const info = gl.getExtension('WEBGL_debug_renderer_info'),
+    name = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+}
 
 export class Program {
   readonly handle: WebGLProgram;
@@ -159,19 +190,22 @@ export class Grid {
 }
 
 export async function loadBitmap(url: string, w?: number, h?: number): Promise<ImageBitmap> {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`${r.status} ${url}`);
-  const b = await r.blob();
+  const b = await bring(url);
   const o: ImageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
   return w && h
     ? createImageBitmap(b, { ...o, resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })
     : createImageBitmap(b, o);
 }
 
-export function tileTexture(gl: WebGL2RenderingContext, src: TexImageSource): WebGLTexture {
+export function tileTexture(
+  gl: WebGL2RenderingContext,
+  src: TexImageSource | { w: number; h: number; data: Uint8Array },
+): WebGLTexture {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
+  if ('data' in src && 'w' in src)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, src.w, src.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, src.data);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');

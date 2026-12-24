@@ -1,12 +1,15 @@
 import { breath } from '../breath.ts';
 import type { Lang } from '../content/types.ts';
 import { saveLang } from '../store.ts';
+import { carry, here, mark } from './place.ts';
 
 interface Host {
   /** Что видно и переклеивается по кусочкам. */
   scraps: string;
   /** Чего сейчас не видно: эти слова меняются следом, по куску за задачу. */
   later?: string;
+  /** Рука уже у ссылки: самое время распаковать афишу на другом языке. */
+  soon?: (to: Lang) => void;
   /** Готовит сцену и зовёт swap, когда ей пора менять текст страницы. */
   play: (to: Lang, swap: () => Promise<void>) => Promise<void>;
   /** Текст уже новый: всё, что писал скрипт, надо написать заново. */
@@ -17,6 +20,21 @@ interface Host {
 
 const root = document.documentElement;
 const COPIED = ['lang', 'hreflang', 'href', 'aria-label', 'alt', 'src', 'srcset', 'content'];
+
+/**
+ * Все адреса на странице пишем целиком. Язык меняет адрес самой страницы, и всё, что было записано
+ * относительно него, вело бы в другую папку, а то и мимо сайта.
+ */
+function settle(page: Document, at: string): void {
+  const names = ['href', 'src', 'srcset'],
+    all = [...names.map((n) => `body [${n}]`), 'link[rel=icon]', 'link[rel=alternate]'];
+  for (const e of page.querySelectorAll(all.join()))
+    for (const n of names) {
+      const to = e.getAttribute(n);
+      // Якорь принадлежит той странице, которая открыта.
+      if (to && !/^(#|data:)/.test(to)) e.setAttribute(n, new URL(to, at).href);
+    }
+}
 
 /** Обе страницы собраны одним шаблоном, поэтому узлы совпадают один к одному: меняем слова, а не узлы. */
 function graft(a: Node, b: Node, skip: readonly Node[] = []): void {
@@ -48,7 +66,10 @@ const frame = (): Promise<unknown> => new Promise(requestAnimationFrame);
  * сменить слова, начать движение. Каждый кадр по отдельности короткий, и стена за это время не замирает.
  */
 async function overlay(els: readonly HTMLElement[], steps: readonly (() => void)[]): Promise<void> {
+  // Язык щёлкают быстрее, чем летит бумага: прошлые слепки и полоски снимаем, новые лягут на чистое место.
+  for (const g of document.querySelectorAll('[data-was]')) g.remove();
   const seen = els
+    .filter((e) => e.isConnected)
     .map((e) => ({ e, r: e.getBoundingClientRect() }))
     .filter(
       ({ e, r }) =>
@@ -62,7 +83,7 @@ async function overlay(els: readonly HTMLElement[], steps: readonly (() => void)
     .slice(0, 24);
   const old = seen.map(({ e, r }) => {
     const g = e.cloneNode(true) as HTMLElement;
-    g.removeAttribute('id');
+    for (const n of [g, ...g.querySelectorAll('[id]')]) n.removeAttribute('id');
     g.dataset.was = '';
     g.setAttribute('aria-hidden', 'true');
     g.inert = true;
@@ -77,6 +98,8 @@ async function overlay(els: readonly HTMLElement[], steps: readonly (() => void)
       transform: 'none',
       zIndex: '1',
       pointerEvents: 'none',
+      // Доли пикселя хватает, чтобы слепок короткой надписи сломался на две строки.
+      whiteSpace: e.matches('a, button, span') ? 'nowrap' : '',
     });
     return g;
   });
@@ -120,6 +143,8 @@ async function overlay(els: readonly HTMLElement[], steps: readonly (() => void)
     }
     const roll = document.createElement('i');
     roll.className = 'roll';
+    // Метка та же, что у слепков: graft не примет полоску за часть страницы.
+    roll.dataset.was = '';
     roll.setAttribute('aria-hidden', 'true');
     Object.assign(roll.style, {
       left: `${r.left - 7}px`,
@@ -152,6 +177,10 @@ export class Tongue {
   private readonly pages = new Map<string, Promise<Document>>();
   private readonly link = document.querySelector<HTMLAnchorElement>('[data-lang]');
   private busy = false;
+  /** Нажали ещё раз, пока клеится: доклеим и сразу вернём прежний язык. */
+  private again = false;
+  /** Последнюю смену языка начал щелчок, и у неё есть своя запись в истории. */
+  private pushed = false;
 
   constructor(
     private readonly host: Host,
@@ -159,27 +188,49 @@ export class Tongue {
   ) {
     const { link } = this;
     if (!link) return;
+    settle(document, location.href);
     // У скрытых кусков язык свой: когда он сменится у страницы, их не придётся верстать заново всех сразу.
     for (const e of this.hidden()) e.lang = root.lang;
     for (const n of ['pointerenter', 'focus', 'pointerdown'] as const)
-      link.addEventListener(n, () => void this.page(link.href).catch(() => undefined));
+      link.addEventListener(n, () => {
+        void this.page(link.href).catch(() => undefined);
+        if (!this.busy) this.host.soon?.(link.dataset.lang as Lang);
+      });
     link.addEventListener('click', (e) => {
       const to = link.dataset.lang as Lang;
-      saveLang(to);
+      if (!this.busy) saveLang(to);
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      if (this.busy) return;
+      if (this.busy) {
+        this.again = !this.again;
+        return;
+      }
       const u = new URL(link.href),
         q = new URLSearchParams(location.search);
       q.delete('lang');
       const s = q.toString();
-      void this.go(link.href, to, `${u.pathname}${s ? `?${s}` : ''}${location.hash}`);
+      const { href } = link;
+      // Адрес меняем в том же щелчке. Запись, сделанную позже, Safari считает чужой и на «Назад» её перескакивает.
+      mark();
+      carry(null);
+      history.pushState(here(), '', `${u.pathname}${s ? `?${s}` : ''}${location.hash}`);
+      this.pushed = true;
+      void this.go(href, to);
     });
     // «Назад» и «вперёд» между языками. Якоря тоже шлют это событие, их узнаём по прежнему языку.
     addEventListener('popstate', () => {
-      const to: Lang = /\/ru\/(tickets\/)?$/.test(location.pathname) ? 'ru' : 'en';
-      if (to !== root.lang) void this.go(location.pathname, to, null);
+      // Пока клеится прошлый язык, ждём: в конце go сам сверит слова с адресом.
+      if (!this.busy) this.follow();
     });
+  }
+
+  /** Слова на странице должны быть на языке её адреса. */
+  private follow(): void {
+    const to: Lang = /\/ru\/(tickets\/)?$/.test(location.pathname) ? 'ru' : 'en';
+    if (to === root.lang) return;
+    saveLang(to);
+    this.pushed = false;
+    void this.go(location.pathname, to);
   }
 
   private hidden(from: ParentNode = document): HTMLElement[] {
@@ -199,22 +250,24 @@ export class Tongue {
     if (held) return held;
     const p = fetch(key).then(async (r) => {
       if (!r.ok) throw new Error(String(r.status));
-      return new DOMParser().parseFromString(await r.text(), 'text/html');
+      const page = new DOMParser().parseFromString(await r.text(), 'text/html');
+      settle(page, new URL(key, location.origin).href);
+      return page;
     });
     this.pages.set(key, p);
     p.catch(() => this.pages.delete(key));
     return p;
   }
 
-  private async go(url: string, to: Lang, push: string | null): Promise<void> {
+  private async go(url: string, to: Lang): Promise<void> {
     this.busy = true;
+    this.link?.setAttribute('aria-busy', 'true');
     try {
       const page = await this.page(url);
       const hidden = this.hidden(),
         fresh = this.hidden(page);
       const steps = [
         (): void => {
-          if (push) history.pushState(null, '', push);
           root.lang = to;
           document.title = page.title;
           for (const s of ['meta[name=description]', 'meta[property]', 'link[rel=alternate]']) {
@@ -241,8 +294,15 @@ export class Tongue {
       this.host.done?.();
     } catch {
       location.href = url;
+      return;
     } finally {
       this.busy = false;
+      this.link?.removeAttribute('aria-busy');
     }
+    const { again } = this;
+    this.again = false;
+    if (!again) this.follow();
+    else if (this.pushed) history.back();
+    else this.link?.click();
   }
 }

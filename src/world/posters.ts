@@ -81,6 +81,7 @@ export class Posters {
   private size: Size = [1, 1];
   private format: 'land' | 'port' = 'land';
   private version = 0;
+  private early: { url: string; print: Promise<Print> } | null = null;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -157,6 +158,23 @@ export class Posters {
         void fetch(`${this.folder}${this.format}/${SHEETS[i] ?? 'hero'}.webp`, {
           priority: 'low',
         }).catch(() => undefined);
+  }
+
+  /** Распаковывает лист заранее, в фоновом потоке. Нажмут через десятую секунды, и байты уже лежат. */
+  foresee(folder: string, i: number): void {
+    const url = this.url(folder, this.format, i);
+    if (this.early?.url === url) return;
+    const [w, h] = this.size,
+      early = { url, print: printed({ url, w, h, levels: LEVELS.big }) };
+    early.print.catch(() => undefined);
+    this.early = early;
+    // Не пригодилось: одиннадцать мегабайт незачем держать всю дорогу.
+    setTimeout(() => {
+      if (this.early === early) this.early = null;
+    }, 5000);
+  }
+  private url(folder: string, size: string, i: number): string {
+    return `${folder}${size}/${SHEETS[i] ?? 'hero'}.webp`;
   }
 
   /** Готовит тот же лист на другом языке рядом со старым. Возвращает его ячейку. */
@@ -269,8 +287,12 @@ export class Posters {
     o: { big: boolean; aside?: boolean; now?: boolean; folder?: string },
   ): Promise<number> {
     const { version } = this,
-      url = `${o.folder ?? this.folder}${size}/${SHEETS[i] ?? 'hero'}.webp`;
-    const pieces = await printed({ url, w, h, levels: o.big ? LEVELS.big : LEVELS.small })
+      url = this.url(o.folder ?? this.folder, size, i),
+      early = o.big && this.early?.url === url ? this.early.print : null;
+    if (early) this.early = null;
+    const pieces = await (
+      early ?? printed({ url, w, h, levels: o.big ? LEVELS.big : LEVELS.small })
+    )
       .then(cutUp)
       .catch(() => null);
     if (!pieces || version !== this.version) return -1;

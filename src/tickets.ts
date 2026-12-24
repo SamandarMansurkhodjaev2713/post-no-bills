@@ -2,6 +2,8 @@ import { drawTicket, type TicketText } from './collage.ts';
 import type { DayId, Lang } from './content/types.ts';
 import { PRICE } from './price.ts';
 import { load, save } from './store.ts';
+import { Sound } from './sound.ts';
+import { ears } from './ui/ear.ts';
 import { Tongue } from './ui/tongue.ts';
 
 const root = document.documentElement;
@@ -11,6 +13,9 @@ const $ = <T extends Element>(s: string): T => {
   return e;
 };
 let lang = root.lang as Lang;
+const still = root.classList.contains('still');
+const sound = new Sound(),
+  relabel = ears(sound);
 const base = new URL(root.dataset.root ?? './', location.href).href;
 const MAX = 9,
   STUBS_OF_KIND = 3;
@@ -53,6 +58,9 @@ function bought(): string[] {
   return lines;
 }
 
+type Fault = 'qty' | 'name' | 'email' | 'pay';
+const faults = new Set<Fault>();
+let busy = false;
 let drawing = false,
   again = false;
 async function paint(): Promise<void> {
@@ -90,13 +98,18 @@ function show(): void {
   }
   $<HTMLElement>('.which').hidden = count.one === 0;
   $<HTMLElement>('#total').textContent = euro(sum());
-  $<HTMLElement>('form .stub span').textContent = sum()
-    ? `${word('label')} ${euro(sum())}`
-    : word('label');
+  label();
+}
+/** Нажали раньше времени: чего не хватает, говорит сама кнопка, искать ответ выше по странице не нужно. */
+function label(): void {
+  const need = (['qty', 'name', 'email'] as const).find((f) => faults.has(f));
+  $<HTMLElement>('form .stub span').textContent = need
+    ? word(`need${need[0]?.toUpperCase() ?? ''}${need.slice(1)}`)
+    : sum()
+      ? `${word('label')} ${euro(sum())}`
+      : word('label');
 }
 
-type Fault = 'qty' | 'name' | 'email' | 'pay';
-const faults = new Set<Fault>();
 function fail(id: Fault, wrong: boolean, field?: HTMLElement): void {
   const p = $<HTMLElement>(`#e-${id}`);
   if (wrong) faults.add(id);
@@ -105,12 +118,14 @@ function fail(id: Fault, wrong: boolean, field?: HTMLElement): void {
   p.textContent = wrong ? word(id) : '';
   if (field && wrong) field.setAttribute('aria-invalid', 'true');
   else field?.removeAttribute('aria-invalid');
+  if (!busy) label();
 }
 
 form.addEventListener('click', (e) => {
   const b = (e.target as Element).closest<HTMLButtonElement>('[data-k]');
   if (!b || busy) return;
   const k = b.dataset.k as Kind;
+  sound.play(b.dataset.n === '1' ? 'perf' : 'tap');
   count[k] = Math.min(MAX, Math.max(0, count[k] + Number(b.dataset.n)));
   // Кнопка, которая погасла под фокусом, отдаёт его соседке.
   show();
@@ -131,7 +146,6 @@ email.addEventListener('input', () => {
   if (email.validity.valid) fail('email', false, email);
 });
 
-let busy = false;
 form.addEventListener('submit', (e) => {
   e.preventDefault();
   if (busy) return;
@@ -150,10 +164,15 @@ form.addEventListener('submit', (e) => {
   check('email', email.value !== '' && email.validity.valid, email, email);
   fail('pay', false);
   if (wrong[0]) {
+    sound.play('wrong');
+    pay.classList.remove('stuck');
+    void pay.offsetWidth;
+    pay.classList.add('stuck');
     wrong[0].focus();
     return;
   }
   busy = true;
+  sound.play('perf');
   pay.classList.add('busy');
   pay.setAttribute('aria-disabled', 'true');
   $<HTMLElement>('form .stub span').textContent = word('busy');
@@ -165,6 +184,7 @@ form.addEventListener('submit', (e) => {
     if (decline.checked) {
       decline.checked = false;
       fail('pay', true);
+      sound.play('wrong');
       $<HTMLElement>('#e-pay').focus();
       return;
     }
@@ -178,14 +198,55 @@ function receipt(): void {
 async function finish(): Promise<void> {
   await paint();
   receipt();
-  slip.classList.add('paid');
-  form.inert = true;
-  done.hidden = false;
-  done.focus({ preventScroll: true });
-  scrollTo({ top: 0, behavior: root.classList.contains('still') ? 'instant' : 'smooth' });
+  save('pnb:ticket', { name: person.value.trim(), ...count, day: day.value as DayId });
+  const swap = (): void => {
+    slip.classList.add('paid');
+    form.inert = true;
+    done.hidden = false;
+    done.focus({ preventScroll: true });
+    scrollTo({ top: 0, behavior: 'instant' });
+  };
+  // Билет и так на виду: квитанция падает сама. Если он выше, экран на миг заклеивает афиша.
+  if (still || scrollY < 40) swap();
+  else await cover(swap);
+  setTimeout(
+    () => {
+      slip.classList.add('stamped');
+      setTimeout(() => sound.play('stamp'), 90);
+    },
+    still ? 0 : 420,
+  );
+}
+/** Страница не едет через весь экран: её накрывает лист, под ним меняется место, и лист срывается. */
+async function cover(change: () => void): Promise<void> {
+  const sheet = $<HTMLElement>('.cover');
+  sheet.style.visibility = 'visible';
+  sound.play('paste');
+  await sheet.animate(
+    [
+      { transform: 'translateY(-108%) rotate(-3deg)' },
+      { transform: 'translateY(0.6%) rotate(0.3deg)', offset: 0.84 },
+      { transform: 'none' },
+    ],
+    { duration: 400, easing: 'cubic-bezier(0.5, 0, 0.25, 1)' },
+  ).finished;
+  change();
+  await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+  sound.play('snap');
+  void sheet
+    .animate(
+      [
+        { transform: 'none' },
+        { transform: 'rotate(1.8deg)', offset: 0.2 },
+        { transform: 'translateY(118%) rotate(10deg)' },
+      ],
+      { duration: 620, easing: 'cubic-bezier(0.55, 0, 0.85, 0.6)' },
+    )
+    .finished.finally(() => (sheet.style.visibility = ''));
 }
 function reopen(): void {
-  slip.classList.remove('paid');
+  root.classList.remove('owned');
+  slip.classList.remove('paid', 'stamped');
   form.inert = false;
   done.hidden = true;
 }
@@ -195,6 +256,7 @@ $<HTMLButtonElement>('.change').addEventListener('click', () => {
 });
 $<HTMLButtonElement>('.anew').addEventListener('click', () => {
   reopen();
+  save('pnb:ticket', null);
   form.reset();
   count.one = count.four = 0;
   toWall();
@@ -206,6 +268,18 @@ $<HTMLButtonElement>('.anew').addEventListener('click', () => {
 function open(): void {
   fromWall();
   day.value = load('pnb:day', 'thu');
+  const mine = load('pnb:ticket', null);
+  if (mine) {
+    // Купленное помнит касса, а не форма: вернулся, и билет лежит на месте.
+    count.one = mine.one;
+    count.four = mine.four;
+    day.value = mine.day;
+    person.value = mine.name;
+    receipt();
+    slip.classList.add('paid', 'stamped');
+    form.inert = true;
+    done.hidden = false;
+  }
   show();
 }
 // Из кэша «назад» страница возвращается со старой формой, а корешки могли поменяться.
@@ -219,11 +293,12 @@ new Tongue(
   {
     scraps: '.bar .lang, form > *, form legend, .done > *',
     play: (_, swap) => {
-      swap();
-      return Promise.resolve();
+      sound.play('roll');
+      return swap();
     },
     after: (to) => {
       lang = to;
+      relabel();
       show();
       if (busy) $<HTMLElement>('form .stub span').textContent = word('busy');
       for (const f of faults) fail(f, true);
@@ -231,7 +306,7 @@ new Tongue(
       void paint();
     },
   },
-  root.classList.contains('still'),
+  still,
 );
 // Коллаж ждёт, пока появится сама форма: на медленной сети она важнее.
 if (document.readyState === 'complete') void paint();

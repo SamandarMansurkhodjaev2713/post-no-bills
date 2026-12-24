@@ -20,6 +20,8 @@ const INKS = [
 /** Лист спрятан за угол настолько, чтобы и валик сгиба ушёл с экрана. */
 const SHUT = -70;
 const GAP = 6;
+/** Закрываясь, лист целится далеко за угол и проходит его на ходу, а не доползает. */
+const PAST = 340;
 
 /** Меню: стену берут за угол и заворачивают. Под листом все девять лет, на изнанке остальные пункты. */
 export class Layers {
@@ -44,6 +46,11 @@ export class Layers {
   private printed = '';
   /** Пока лист едет, стена под ним стоит: рисовать обе бумаги сразу незачем. */
   moving = false;
+  /** Палец тянет лист обратно в угол: где взялся и на сколько увёл, в пикселях вдоль сгиба. */
+  private pull: { id: number; x: number; y: number; by: number; v: number; t: number } | null =
+    null;
+  /** Нажали пункт: ближайший скачок прокрутки случится под листом, его никто не увидит. */
+  covers = false;
 
   constructor(
     private readonly world: World,
@@ -59,9 +66,16 @@ export class Layers {
     box.querySelector('.fold')?.addEventListener('click', () => this.hide());
     box.addEventListener('click', (e) => {
       const t = e.target as Element;
-      if (t === box || t.closest('a')) this.hide();
+      const a = t.closest('a');
+      if (a) {
+        // Пока лист накрывает экран, стена под ним уже на новом месте.
+        this.covers = true;
+        setTimeout(() => (this.covers = false), 400);
+      }
+      if (t === box || a) this.hide();
     });
     box.addEventListener('keydown', (e) => this.key(e, box));
+    this.swipe(box);
     // Страница под меню не едет. Полосу прокрутки не прячем: от этого перестроилась бы вся вёрстка.
     for (const n of ['wheel', 'touchmove'] as const)
       box.addEventListener(n, (e) => e.preventDefault(), { passive: false });
@@ -87,23 +101,64 @@ export class Layers {
         stir();
       }),
     );
-    box.querySelector<HTMLButtonElement>('.sound')?.addEventListener('click', () => {
-      void sound.toggle().then(() => this.relabel());
-    });
     addEventListener('resize', () => {
       this.fitted = '';
       if (!this.open) return;
+      const was = this.rest;
       this.fit();
+      // Окно тянут, пока лист открыт: сгиб сразу встаёт на новое место, а не догоняет его пружиной.
+      this.at = this.at.map((a, i) => (a * (this.rest[i] ?? 1)) / (was[i] ?? 1));
       this.moving = true;
+      this.place();
+      stir();
     });
   }
 
-  /** Подпись кнопки звука зависит от состояния, поэтому после смены языка её ставим заново. */
-  relabel(): void {
-    const b = this.box?.querySelector<HTMLButtonElement>('.sound');
-    if (!b) return;
-    b.setAttribute('aria-pressed', String(this.sound.on));
-    b.textContent = (this.sound.on ? b.dataset.off : b.dataset.on) ?? '';
+  /** Лист укладывают обратно пальцем: он идёт за рукой, а отпустили рано, возвращается. */
+  private swipe(box: HTMLElement): void {
+    let swiped = false;
+    box.addEventListener('pointerdown', (e) => {
+      swiped = false;
+      if (this.open && e.isPrimary && !this.still)
+        this.pull = { id: e.pointerId, x: e.clientX, y: e.clientY, by: 0, v: 0, t: e.timeStamp };
+    });
+    box.addEventListener('pointermove', (e) => {
+      const p = this.pull;
+      if (p?.id !== e.pointerId) return;
+      const by = Math.max(0, (e.clientX - p.x - (e.clientY - p.y)) / Math.SQRT2),
+        dt = Math.max(1, e.timeStamp - p.t);
+      p.v = p.v * 0.6 + ((by - p.by) / dt) * 0.4;
+      p.by = by;
+      p.t = e.timeStamp;
+      if (by < 10 && !swiped) return;
+      swiped = true;
+      this.moving = true;
+      this.stir();
+    });
+    for (const n of ['pointerup', 'pointercancel'] as const)
+      box.addEventListener(n, () => {
+        const p = this.pull;
+        this.pull = null;
+        if (!p || !swiped) return;
+        if (p.by > 110 || p.v > 0.45) this.hide();
+        this.moving = true;
+        this.stir();
+      });
+    // Протянули лист через пункт, это не нажатие на него.
+    box.addEventListener(
+      'click',
+      (e) => {
+        if (!swiped) return;
+        swiped = false;
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      true,
+    );
+  }
+
+  /** Слова сменились, и пункты стали другой ширины: перед следующим открытием меряем заново. */
+  remeasure(): void {
     this.fitted = '';
   }
 
@@ -188,8 +243,9 @@ export class Layers {
       r = frame.getBoundingClientRect(),
       size = r.width < r.height ? 'port' : 'land',
       url = `${base}posters/${lang}/${size}-s/${SHEETS[this.world.sheet] ?? 'hero'}.webp`;
-    if (!peel || url === this.printed) return;
-    this.printed = url;
+    const key = `${url}@${String(Math.round(r.y))}`;
+    if (!peel || key === this.printed) return;
+    this.printed = key;
     void peel.show(url, r).then(() => {
       this.lit = null;
       this.stir();
@@ -213,7 +269,7 @@ export class Layers {
       this.fit();
     }
     if (this.still) this.at = [...this.rest];
-    this.sound.snap();
+    this.sound.play('snap');
     this.moving = true;
     // Первый кадр ставим сразу: иначе пункты мелькнут на готовых местах.
     this.place();
@@ -241,12 +297,14 @@ export class Layers {
         h = dt / steps;
       let busy = false;
       for (let i = 0; i < LAYERS; i++) {
-        const stiff = this.open ? 118 - i * 6 : 210,
+        const stiff = this.pull?.by ? 900 : this.open ? 118 - i * 6 : 210,
           damp = 2 * Math.sqrt(stiff) * (this.open ? 0.78 : 1);
         const up = this.lifted;
         // Полоса под указателем раздвигает соседей.
         const wide = up < 0 ? 0 : i === up ? 13 : i === up + 1 ? -13 : 0;
-        const goal = this.open ? (rest[i] ?? 0) + wide : SHUT - i * GAP;
+        // Изнанка едет вдвое быстрее сгиба: чтобы бумага не ускользала из-под пальца, сгиб берёт половину хода.
+        const held = this.pull ? (this.pull.by / 2) * ((rest[i] ?? 0) / (rest[0] ?? 1)) : 0;
+        const goal = this.open ? (rest[i] ?? 0) + wide - held : SHUT - PAST - i * GAP;
         for (let k = 0; k < steps; k++) {
           const v = speed[i] ?? 0,
             x = at[i] ?? 0;
@@ -255,6 +313,8 @@ export class Layers {
           at[i] = x + next * h;
         }
         if (i > 0) at[i] = Math.min(at[i] ?? 0, (at[i - 1] ?? 0) - GAP);
+        // Ушёл за край экрана, дальше его никто не видит.
+        if (!this.open && (at[0] ?? 0) < SHUT) continue;
         if (Math.abs(goal - (at[i] ?? 0)) > 0.4 || Math.abs(speed[i] ?? 0) > 4) busy = true;
       }
       this.sound.rip(busy ? Math.abs(speed[0] ?? 0) / 1400 : 0);
@@ -262,6 +322,8 @@ export class Layers {
       this.place();
       if (!busy && !this.open) {
         this.shut = true;
+        at.fill(SHUT);
+        speed.fill(0);
         box.classList.add('shut');
       }
       this.lit = null;

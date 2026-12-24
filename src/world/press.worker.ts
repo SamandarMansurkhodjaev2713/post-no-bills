@@ -23,7 +23,7 @@ addEventListener('message', (e: MessageEvent<Task>) => {
   });
   async function ticket(job: TicketJob): Promise<void> {
     const c = new OffscreenCanvas(job.w, job.h);
-    await drawTicket(c, job.src, job.scraps, null, job.title);
+    await drawTicket(c, job.src, job.scraps, job.text, job.title);
     const data = new Uint8Array(
       c.getContext('2d')?.getImageData(0, 0, job.w, job.h).data.buffer ?? new ArrayBuffer(0),
     );

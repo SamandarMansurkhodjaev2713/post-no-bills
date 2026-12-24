@@ -21,6 +21,7 @@ export interface TicketJob {
   src: Source;
   scraps: readonly ScrapData[];
   title: string;
+  text: TicketText | null;
 }
 
 /** Тот же код рисует и на странице, и в фоновом потоке, где нет ни документа, ни картинок. */

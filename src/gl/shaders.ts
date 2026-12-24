@@ -89,6 +89,13 @@ float band(int i, vec2 q){
   return min(u - b.z - (b.z > -90. ? jag(t, uSeed + float(i)) : 0.), b.w + (b.w < 90. ? jag(t, uSeed + float(i) + 1.) : 0.) - u);
 }
 
+// Сколько от точки до линии сгиба своей полосы: больше нуля, где лист ещё (или уже) лежит.
+float ahead(vec2 q){
+  float a = 9.;
+  for (int m = 0; m < uPieces; m++) if (uPieces < 2 || band(m, q) > 0.) a = dot(q, uPeel[m].xy) - uPeel[m].z;
+  return a;
+}
+
 // Листва и прохожие. Возвращает, сколько солнца они закрыли.
 float street(vec2 q){
   float leaf = 0.;
@@ -96,10 +103,11 @@ float street(vec2 q){
     vec2 w = q + vec2(sin(uTime * .7 + q.y * 1.3), cos(uTime * .53 + q.x)) * .035 + vec2(sin(uTime * 1.9 + q.x * 3.), 0.) * .008;
     float reach = smoothstep(-1.1, 1.5, q.x * .55 + q.y + (fbm(q * 1.4 + 3.) - .5) * 1.7);
     float a = fbm(w * 7.5 + 11.), b = fbm(w.yx * 12. + 47.);
-    leaf = smoothstep(.5, .62, a * .62 + b * .46) * reach;
+    // До кроны метров пять: край тени размыт, резкие пятна читались бы как грязь на бумаге.
+    leaf = smoothstep(.45, .7, a * .62 + b * .46) * reach * .88;
     float br = abs(w.y - .52 - w.x * .34 - (n1(vec2(w.x * 2.2, 3.)) - .5) * .3);
     float br2 = abs(w.x - .9 + w.y * .5 - (n1(vec2(w.y * 2., 9.)) - .5) * .4);
-    leaf = max(leaf, (1. - smoothstep(.012, .05, min(br, br2))) * reach);
+    leaf = max(leaf, (1. - smoothstep(.0, .07, min(br, br2))) * reach);
   }
   float walk = 0.;
   if (uLife.y > -5.) {
@@ -193,6 +201,9 @@ uniform sampler2D uPly;
 uniform sampler2D uTicket;
 uniform vec4 uTicketRect;            // середина, половины сторон
 uniform vec2 uTicketRot;             // наклон, видимость
+uniform sampler2D uMine;
+uniform vec4 uMineRect;              // наклейка с именем покупателя на главной афише: середина, половины сторон
+uniform vec2 uMineRot;               // наклон, насколько её уже пригладили
 uniform vec4 uHover[2];              // приподнятая кромка: точка, радиус, подъём / направление
 uniform vec4 uCross;                 // подмена листа без движения: с какого, на какой, доля
 uniform vec4 uWet;                   // свежий клей: y кромки листа, сила, докуда намазан забор, складки
@@ -256,6 +267,29 @@ vec2 dogEar(vec2 q, float sheet, out vec2 side){
   return vec2(e - f, 2. * f - e - t);
 }
 
+// Пузыри: клей под листом лёг неровно, и бумага встала куполом от сантиметра до четырёх. xy: наклон, z: высота.
+vec3 blister(vec2 q, float sheet){
+  vec2 c = q / .17 + sheet * 7.3, id = floor(c);
+  vec4 h = n4(id * 5. + 1.5);
+  if (h.x < .56) return vec3(0.);
+  float r = .012 + .03 * h.y * h.y;
+  vec2 f = rot((c - id - .5) * .17 - (h.zw - .5) * .07, h.z * 6.) * vec2(1., 1. + h.w * 1.6);
+  float d = length(f) / r;
+  if (d > 1.) return vec3(0.);
+  // Купол с плоским верхом: наклон весь по краю, а сверху бумага чуть сморщена.
+  float s = sin(d * 3.14159) * (.6 + .4 * d);
+  return vec3(rot(f / max(length(f), 1e-4), -h.z * 6.) * s, 1. - d * d);
+}
+// Толщина кромки: куда падает срез. Две лишние выборки, и только на самой кромке.
+vec2 rimSlope(vec2 q, float sheet, bool left, float at){
+  const float e = .006;
+  vec2 uv = posterUv(q), k = vec2(.5, -.5) / uHalf * e;
+  vec2 v = left
+    ? vec2(texture(uLeft, vec3(uv + vec2(k.x, 0.), sheet)).r, texture(uLeft, vec3(uv + vec2(0., k.y), sheet)).r)
+    : -vec2(texture(uHand, vec3(uv + vec2(k.x, 0.), sheet)).r, texture(uHand, vec3(uv + vec2(0., k.y), sheet)).r);
+  return clamp((v - at) * .2 / e, -1., 1.);
+}
+
 float handHole(vec2 q, float sheet){
   vec2 uv = posterUv(q);
   if (abs(q.x) > uHalf.x || abs(q.y) > uHalf.y) return -1.;
@@ -283,17 +317,21 @@ void main(){
 
   for (int i = 0; i < uCount; i++) {
     vec2 s = uSheet[i];
-    bool gone = s.y > .5 && s.y < 1.5;
+    bool gone = (s.y > .5 && s.y < 1.5) || s.y > 3.5;
     if (gone && !rags) continue;
     vec4 j = uJit[i];
     vec2 q = rot(q0 - j.xy - vec2(k * .004, k * .011 * sin(s.x * 3. + k)), j.z + k * .006 * cos(s.x * 5.));
     vec2 b = uHalf - abs(q);
     float cut = min(b.x, b.y);
     if (cut < -.03) continue;
-    float rest = 0.;
+    float rest = 0., raw = 0.;
+    int rim = 0;  // чья карта знает наклон кромки: 1 клочья, 2 дыра от руки
     if (gone) {
       // От снятого листа остались клочья по краям. Посередине его нет, и считать дальше нечего.
-      rest = (texture(uLeft, vec3(posterUv(q), s.x)).r - .5) * .2;
+      raw = texture(uLeft, vec3(posterUv(q), s.x)).r;
+      rest = (raw - .5) * .2;
+      rim = 1;
+      if (s.y > 3.5) rest = min(rest, ahead(Q) * (s.y > 4.5 ? -1. : 1.));
       if (rest < -.06) continue;
       if (fib > 8.) fib = fibre(Q);
     }
@@ -312,6 +350,8 @@ void main(){
       if (hand > -.08) {
         if (fib > 8.) fib = fibre(Q);
         d = -hand + fib;
+        raw = -hand / .2 - .5;
+        rim = 2;
         torn = true;
       }
       if (s.y > 1.5) {
@@ -321,21 +361,21 @@ void main(){
           float ragged = step(4.5, s.x) * uYankAt.z;
           own = dot(r, uYank.xy) - uPull[int(s.x + .5)] + (k == 0. ? 0. : uYank.z);
           own += ragged * (jag(dot(r, vec2(-uYank.y, uYank.x)), s.x) * .55 + fibre(q0));
-          if (own < d) { d = own; torn = ragged > 0.; }
+          if (own < d) { d = own; torn = ragged > 0.; rim = 0; }
         } else for (int m = 0; m < uPieces; m++) {
           float a = dot(Q, uPeel[m].xy) - uPeel[m].z, bd = uPieces > 1 ? band(m, Q) : 1.;
           // Шов рвёт только соседняя полоса, а не та, что через одну.
           if (bd > 0.) { own = a; ownS = bd; } else if (bd > -.12) oth = min(oth, a);
         }
         if (uYank.w < .5 && own < d) { d = own; torn = false; }
-        if (oth < 0. && ownS < d) { d = ownS; torn = true; }
+        if (oth < 0. && ownS < d) { d = ownS; torn = true; rim = 0; }
         if (s.y < 2.5) {
           float l = (texture(uLeft, vec3(posterUv(q), s.x)).r - .5) * .2;
           if (l > -.06) {
             if (fib > 8.) fib = fibre(Q);
             l += fib;
           }
-          if (l > d) { d = l; torn = true; }
+          if (l > d) { d = l; torn = true; rim = 0; }
         }
       }
       if (abs(s.x - uStubGeo.x) < .5 && k == 0. && uStubs > 0) {
@@ -346,7 +386,7 @@ void main(){
           float fx = fract(x) * uStubGeo.z;
           if (id > 0. && ((uStubs >> int(id - 1.)) & 1) == 0) e = min(e, fx - teeth);
           if (id < uStubGeo.w - 1. && ((uStubs >> int(id + 1.)) & 1) == 0) e = min(e, uStubGeo.z - fx - teeth);
-          if (-e < d) { d = -e; torn = true; }
+          if (-e < d) { d = -e; torn = true; rim = 0; }
         }
       }
       if (i == 0 || s.y < .5) {
@@ -364,11 +404,14 @@ void main(){
       vec3 c = wrap.x > 0. && abs(s.x - uSwap.x) < .5 ? textureLod(uPosters, vec3(uv, uSwap.y), uLod.x).rgb : flatPoster(uv, s.x);
       if (uCross.z > 0. && abs(s.x - uCross.x) < .5) c = mix(c, flatPoster(uv, uCross.y), uCross.z);
       // Под щёткой лист ещё в пузырях, выше они уже разглажены ладонью.
-      float crease = i == 0 && uWet.w > 0. ? uWet.w * exp(-max(q.y - uWet.x, 0.) * 2.6) : 0.;
+      float crease = i == 0 && uWet.w > 0. ? uWet.w * exp(-max(q.y - uWet.x, 0.) * 2.6 - max(uWet.x - q.y, 0.) * 7.) : 0.;
       if (wrap.x > 0.) crease = max(crease, exp(-wrap.x * 1.8) * (1. - uSwap.z));
       vec3 rl = texture(uRelief, q / 1.6 + vec2((s.x + 1.) * .371, (s.x + 1.) * .713)).rgb;
-      n = normalize(vec3((rl.rg * 2. - 1.) * (j.w + crease * 1.7), 1.));
+      vec2 tilt = (rl.rg * 2. - 1.) * (j.w + crease * 1.7);
       float g = rl.b;
+      vec3 bub = i == 0 && !folded ? blister(q, s.x) : vec3(0.);
+      tilt += bub.xy * .34;
+      n = normalize(vec3(tilt, 1.));
       // Старая бумага желтеет и собирает грязь к низу.
       float old = clamp((s.x - 4.) / 9., 0., 1.) * step(s.x, 12.5);
       c *= mix(vec3(1.), vec3(.93, .9, .82), old * .55);
@@ -379,7 +422,9 @@ void main(){
       // Мокрая бумага тонкая: сквозь неё чуть видна афиша прошлого года.
       float under = i + 1 < uCount ? uSheet[i + 1].x : s.x;
       vec3 ghost = textureLod(uSmall, vec3(uv, under), uLod.y + 1.).rgb;
-      c *= 1. - .085 * (1. - dot(ghost, vec3(.33))) * (.5 + g);
+      // Где клея больше, там она прозрачнее, а над пузырём клея нет и не просвечивает ничего.
+      float soak = smoothstep(.42, .66, fbm(q * vec2(1.9, 1.3) + s.x * 5.3)) * (1. - bub.z);
+      c *= 1. - (.05 + .13 * soak) * (1. - dot(ghost, vec3(.33))) * (.5 + g);
       // Клей стекал из-под верхней кромки и засох дорожками.
       float col_ = floor(q.x * 9.), hd = n1(vec2(col_ * 3.7, s.x * 11.)), dx = abs(fract(q.x * 9.) - .5 - (hd - .5) * .6) / 9.;
       float top = .98 - fract(hd * 7.3) * 1.2, len = .08 + .3 * fract(hd * 13.7), dy = (top - q.y) / len;
@@ -394,14 +439,29 @@ void main(){
         c = mix(vec3(.95), c, smoothstep(0., .0022, ear.y));
         gloss = .02;
         torn = false;
-      } else ao *= 1. - .55 * smoothstep(-.022, 0., ear.y) * step(0., ear.x);
+      } else if (min(ear.x, ear.y) > -.07) {
+        // Клочок стоит над листом: у сгиба тень тонкая, под кончиком широкая и мягкая, и уходит она от света.
+        vec3 L = uLight.w > .5 ? normalize(uLight.xyz - vec3(Q, 0.)) : uLight.xyz;
+        vec2 go = L.xy / max(L.z, .4), sd;
+        float dark = 0.;
+        for (int j = 0; j < 3; j++) {
+          float h = .004 + .009 * float(j);
+          vec2 f = dogEar(q + go * h, s.x, sd);
+          dark = max(dark, smoothstep(-.004 - h * .9, .002 + h * .4, min(f.y, f.x - h * 1.5)) * (1. - h * 14.));
+        }
+        ao *= 1. - .62 * dark;
+      }
       if (torn) {
         float w = rimWidth(q + s.x);
         if (d < w) {
           float f = n1(vec2(q.x * 700., q.y * 260.) + s.x * 31.);
           c = mix(vec3(.97, .955, .92), vec3(.8, .775, .72), f * .55);
-          c *= .82 + .18 * smoothstep(0., .003, d);
-          n = normalize(n + vec3(f - .5, n1(q * 500.) - .5, 0.) * .5);
+          // Бумага рвётся в два слоя: под верхней ступенькой нижняя, серее и лохматее, и обе со своим скатом.
+          float step_ = w * (.42 + .3 * n1(q * 60. + 5.)), low = smoothstep(step_ + .0007, step_ - .0007, d);
+          c *= mix(1., .9, low) * (.8 + .2 * smoothstep(0., .0026, d));
+          c *= 1. - .22 * smoothstep(.0022, 0., abs(d - step_ + .001)) * step(.006, w);
+          vec2 fall = rim > 0 ? rimSlope(q, s.x, rim == 1, raw) : vec2(0.);
+          n = normalize(n + vec3(f - .5, n1(q * 500.) - .5, 0.) * .5 - vec3(fall, 0.) * (.5 + .5 * low) * .9);
           gloss = 0.;
         } else c *= .86 + .14 * smoothstep(0., .0022, d - w);
       }
@@ -410,6 +470,22 @@ void main(){
       n = normalize(n + vec3(0., .25, 0.) * thick * (n1(q * 12.) - .3));
       if (folded) n = normalize(vec3(-side * (.55 - ear.x * 5.), 1.) + (n - vec3(0., 0., 1.)) * .5);
       alb = toLin(c);
+      if (uMineRot.y > 0. && s.x < .5 && k == 0. && !(torn && d < rimWidth(q + s.x))) {
+        vec2 t = rot(q - uMineRect.xy, uMineRot.x), r = uMineRect.zw - abs(t);
+        float e = min(r.x, r.y) + (n1(t * 70. + 5.) - .5) * .004;
+        // Клеят слева направо: ладонь ведёт край, и он на миг ещё не прижат.
+        float hand_ = uMineRot.y * (uMineRect.z * 2. + .12) - (t.x + uMineRect.z) + (n1(vec2(t.y * 14., 3.)) - .5) * .05 - .03;
+        e = min(e, hand_);
+        if (e > 0.) {
+          vec3 tc = texture(uMine, vec2(t.x, -t.y) / uMineRect.zw * .5 + .5).rgb;
+          float up_ = smoothstep(.09, 0., hand_);
+          vec2 tilt2 = (texture(uRelief, t / 1.1 + 3.17).rg * 2. - 1.) * (.75 + up_ * 2.) + blister(t, 41.).xy * .3;
+          n = normalize(vec3(tilt2 - vec2(up_ * .5, 0.), 1.));
+          alb = toLin(mix(vec3(.95, .93, .88), tc * (.96 + .06 * n1(t * 480.)), smoothstep(.0006, .0022, e)));
+          gloss = .05 + .25 * up_;
+          ao = 1.;
+        } else ao *= 1. - .5 * smoothstep(-.018, 0., e) * step(.001, uMineRot.y);
+      }
       // Верхний край прихвачен скобами: клей ещё не схватился, а ветер уже есть.
       if (q.y > uHalf.y - .05 && s.x < 4.5) {
         vec3 w = staple(vec2(q.x + s.x * .37, q.y - uHalf.y + .05), vec2(.31, .05), .72);
@@ -638,7 +714,7 @@ void main(){
   vec2 q0 = vec2(Q.x - k * per, Q.y);
   for (int i = 0; i < uCount; i++) {
     vec2 s = uSheet[i];
-    if (s.y < .5 || s.y > 1.5) continue;
+    if (s.y < .5 || (s.y > 1.5 && s.y < 3.5)) continue;
     vec4 j = uJit[i];
     vec2 q = rot(q0 - j.xy - vec2(k * .004, k * .011 * sin(s.x * 3. + k)), j.z + k * .006 * cos(s.x * 5.));
     if (min(uHalf.x - abs(q.x), uHalf.y - abs(q.y)) < -.04) continue;
