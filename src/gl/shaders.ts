@@ -324,7 +324,8 @@ void main(){
           if (own < d) { d = own; torn = ragged > 0.; }
         } else for (int m = 0; m < uPieces; m++) {
           float a = dot(Q, uPeel[m].xy) - uPeel[m].z, bd = uPieces > 1 ? band(m, Q) : 1.;
-          if (bd > 0.) { own = a; ownS = bd; } else oth = min(oth, a);
+          // Шов рвёт только соседняя полоса, а не та, что через одну.
+          if (bd > 0.) { own = a; ownS = bd; } else if (bd > -.12) oth = min(oth, a);
         }
         if (uYank.w < .5 && own < d) { d = own; torn = false; }
         if (oth < 0. && ownS < d) { d = ownS; torn = true; }
@@ -516,14 +517,46 @@ void main(){
 }
 `;
 
+/**
+ * Тень лоскута: чем выше бумага, тем мягче край. Мягкой тени хватает размера самой карты теней,
+ * поэтому её размывают там, а не в каждой точке экрана.
+ */
+export const SOFT_FRAG = /* glsl */ `${HEAD}${COMMON}
+uniform sampler2D uShadow;
+uniform vec2 uSize;
+out vec4 o;
+
+void main(){
+  vec2 su = gl_FragCoord.xy / uSize, k = uView.z / uRes;
+  float hgt = 0., cov = 0., turn = n1(gl_FragCoord.xy * 3.7) * 6.28;
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 12.);
+    hgt = max(hgt, textureLod(uShadow, su + vec2(cos(a), sin(a)) * r * k * .16, 0.).g);
+  }
+  // Рядом нет ни одного лоскута: и тени нет.
+  if (hgt <= 0.) { o = vec4(0.); return; }
+  hgt = 0.;
+  for (int i = 0; i < 8; i++) {
+    float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 8.);
+    hgt = max(hgt, textureLod(uShadow, su + vec2(cos(a), sin(a)) * r * k * .02, 0.).g);
+  }
+  float rad = .006 + hgt * .16;
+  for (int i = 0; i < 24; i++) {
+    float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 24.);
+    cov += textureLod(uShadow, su + vec2(cos(a), sin(a)) * r * k * rad, 0.).r;
+  }
+  o = vec4(cov / 24. * mix(.92, .62, smoothstep(0., .6, hgt)));
+}
+`;
+
 /** Свет на готовой стене и тротуар. Это единственное, что считается на весь экран в каждом кадре. */
 export const LIGHT_FRAG = /* glsl */ `${HEAD}${COMMON}
 uniform float uDpr;
 uniform sampler2D uPaint;
 uniform sampler2D uBody;
 uniform sampler2D uPave;
-uniform sampler2D uShadow;
-uniform float uAir;                  // есть ли бумага в воздухе: без неё тени искать незачем
+uniform sampler2D uShadow;           // готовая мягкая тень
+uniform float uAir;                  // есть ли бумага в воздухе: без неё тени нет
 out vec4 o;
 
 void main(){
@@ -559,31 +592,7 @@ void main(){
   vec3 n = vec3(nn, sqrt(max(1. - dot(nn, nn), 0.)));
   float gloss = paint.a;
 
-  // Тень лоскута: чем выше бумага, тем мягче край.
-  float hgt = 0., cov = 0.;
-  if (uAir > .5) {
-    float turn = n1(gl_FragCoord.xy * 3.7) * 6.28;
-    for (int i = 0; i < 12; i++) {
-      float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 12.);
-      hgt = max(hgt, textureLod(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * .16, 0.).g);
-    }
-    // Рядом нет ни одного лоскута: и тени нет.
-    if (hgt > 0.) {
-      hgt = 0.;
-      for (int i = 0; i < 6; i++) {
-        float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 6.);
-        hgt = max(hgt, textureLod(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * .02, 0.).g);
-      }
-
-    float rad = .006 + hgt * .16;
-    for (int i = 0; i < 12; i++) {
-      float a = float(i) * 2.4 + turn, r = sqrt((float(i) + .5) / 12.);
-      cov += textureLod(uShadow, su + vec2(cos(a), sin(a)) * r * uView.z / uRes * rad, 0.).r;
-    }
-    }
-  }
-  cov = cov / 12. * mix(.92, .62, smoothstep(0., .6, hgt));
-
+  float cov = uAir > .5 ? textureLod(uShadow, su, 0.).r : 0.;
   float st = uLight.w > .5 ? 0. : street(Q) * .8;
   float up = smoothstep(1.55, .9, Q.y);
   vec3 col = lit(alb, n, vec3(Q, 0.), max(cov, st), gloss, 0.);

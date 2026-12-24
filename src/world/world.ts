@@ -13,6 +13,7 @@ import {
 import {
   LEFT_FRAG,
   LIGHT_FRAG,
+  SOFT_FRAG,
   MAX_SHEETS,
   MAX_STROKE,
   PAPER_FRAG,
@@ -33,6 +34,7 @@ import {
   DWELL,
   foldAt,
   jitterOf,
+  sweep,
   LAST_YEAR,
   NOTES,
   patternFor,
@@ -93,6 +95,8 @@ const SEAM = 0.012;
 const CORNER = 0.34;
 /** Года, которые первыми открываются под сгибом. */
 const AHEAD = [5, 6] as const;
+/** Крупные листы на время рывка: три ближних года и самый первый, за которым голая стена. */
+const YANKED = [0, ...AHEAD, 7, 12] as const;
 /** Доля интро, пока щётка идёт снизу вверх с клеем. Остальное время она гонит лист вниз. */
 const GLUE = 0.27;
 const SWAP_TIME = 0.82;
@@ -102,7 +106,7 @@ const GUST = 0.24;
 export class World {
   private readonly gl: WebGL2RenderingContext;
   private readonly programs: Record<
-    'wall' | 'light' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
+    'wall' | 'soft' | 'light' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
     Program
   >;
   private readonly quad: Grid;
@@ -124,6 +128,8 @@ export class World {
   private holes: Holes | null = null;
   private readonly shadowTex: WebGLTexture;
   private readonly shadowFbo: WebGLFramebuffer;
+  private readonly softTex: WebGLTexture;
+  private readonly softFbo: WebGLFramebuffer;
   private shadowSize: [number, number] = [1, 1];
   private readonly scratch: WebGLFramebuffer;
 
@@ -138,6 +144,8 @@ export class World {
   private board: Board | null = null;
   /** Как лежала бумага, когда стену под ней рисовали в последний раз. */
   private shown = {
+    swap: 0,
+    glue: -9,
     folds: [] as number[],
     hover: null as Hover | null,
     ticket: 0,
@@ -204,6 +212,7 @@ export class World {
     this.gl = gl;
     this.programs = {
       wall: new Program(gl, PATCH_VERT, WALL_FRAG),
+      soft: new Program(gl, QUAD_VERT, SOFT_FRAG),
       light: new Program(gl, QUAD_VERT, LIGHT_FRAG),
       left: new Program(gl, QUAD_VERT, LEFT_FRAG),
       rags: new Program(gl, QUAD_VERT, RAGS_FRAG),
@@ -223,6 +232,8 @@ export class World {
     this.ticket = blank(240, 236, 224);
     this.shadowTex = gl.createTexture();
     this.shadowFbo = gl.createFramebuffer();
+    this.softTex = gl.createTexture();
+    this.softFbo = gl.createFramebuffer();
     this.scratch = gl.createFramebuffer();
     this.posters = new Posters(gl, this.folder(o.lang), () => {
       this.dirty = true;
@@ -270,22 +281,27 @@ export class World {
     this.board?.dispose();
     this.board = new Board(gl, this.canvas.width, this.canvas.height);
     this.shadowSize = [Math.max(2, Math.round(l.vw / 2.2)), Math.max(2, Math.round(l.vh / 2.2))];
-    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA8,
-      ...this.shadowSize,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      null,
-    );
-    for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
-      gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.shadowTex, 0);
+    for (const [tex, fbo] of [
+      [this.shadowTex, this.shadowFbo],
+      [this.softTex, this.softFbo],
+    ] as const) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA8,
+        ...this.shadowSize,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null,
+      );
+      for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+        gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteTexture(this.rags);
     this.ragsSize = [Math.ceil(l.vw / 6), Math.ceil(l.vh / 6)];
@@ -365,7 +381,9 @@ export class World {
   /** Всё, что понадобится рывку через девять лет. Готовим, пока рука отдыхает. */
   getReady(): void {
     if (this.o.still || this.sheet !== 0) return;
-    this.posters.hoard(AHEAD);
+    this.posters.hoard(YANKED);
+    // Два прошлых года лежат наготове. Пятая ячейка пустая: её ждёт афиша на другом языке.
+    if (!this.yank && !this.swap) void this.posters.show([0, 1, ...AHEAD]);
     void this.loadBrush().catch(() => undefined);
   }
   /** Маленькие оттиски всей стены, начиная с того места, где стоит посетитель. */
@@ -601,7 +619,7 @@ export class World {
       this.taught = true;
       this.yank = new Yank(this.corner(), q, hw, ++this.order % 97);
       // Два ближайших года под сгибом видны крупно, поэтому и лежать они должны крупно.
-      void this.posters.show([0, 1, ...AHEAD]);
+      void this.posters.show(YANKED);
       return true;
     }
     const t = this.target(q);
@@ -642,7 +660,7 @@ export class World {
       const c = this.corner();
       this.yank = new Yank(c, c, l.hw, ++this.order % 97);
       this.pullAlone = 0;
-      void this.posters.show([0, 1, ...AHEAD]);
+      void this.posters.show(YANKED);
       this.dirty = true;
       return true;
     }
@@ -771,17 +789,24 @@ export class World {
         l.hw,
       ),
     );
-    const x = (R() * 1.5 - 0.75) * l.hw,
+    // Клочок рвётся как придётся: то длинной лентой, то лоскутом. Падают они кучнее туда, куда дёрнули.
+    const x = clamp((R() - 0.5) * 1.5 + T[0] * (0.25 + R() * 0.4), -0.86, 0.86) * l.hw,
       v = R() * 1.2 - 0.5,
-      a = R() * 6.28,
-      r = 0.1 + R() * 0.08;
+      // На узкой стене те же лоскуты поменьше: гора бумаги не должна лезть на строки афиши.
+      size = (0.05 + R() ** 2 * 0.13) * (l.portrait ? 0.68 : 1),
+      long = 0.6 + R() * 0.9;
+    let turn = R() * 6.28,
+      cx = x,
+      cy = v;
     const data: ScrapData = {
       sheet,
-      pts: [0, 1, 2, 3].map((j) => [
-        x + Math.cos(a + R() * 0.7) * j * r * 0.75,
-        v + Math.sin(a + R() * 0.7) * j * r * 0.75,
-        r * (j === 3 ? 0.4 : 0.8 + R() * 0.4),
-      ]),
+      pts: Array.from({ length: 2 + Math.floor(R() * 5) }, () => {
+        const r = size * (0.6 + R() * 0.8);
+        turn += (R() - 0.5) * 1.7;
+        cx += Math.cos(turn) * r * long;
+        cy += Math.sin(turn) * r * long;
+        return [cx, cy, r] as [number, number, number];
+      }).map(round),
       hand: true,
       seed: Math.floor(R() * 9e4),
     };
@@ -922,8 +947,9 @@ export class World {
     this.paste = was;
     this.draw();
     gl.disable(gl.SCISSOR_TEST);
-    // Нарисован один пиксель, а не стена.
+    // Нарисован один пиксель, а не стена и не карта клочьев.
     this.board?.spoil();
+    this.ragsFor = '';
     this.dirty = true;
   }
 
@@ -1282,6 +1308,14 @@ export class World {
       loose(1);
       if (brushAt) this.sprite(common, brushAt, true);
       gl.blendEquation(gl.FUNC_ADD);
+      gl.disable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.softFbo);
+      const { soft } = this.programs;
+      soft.use();
+      soft.setAll(common);
+      this.bind(7, gl.TEXTURE_2D, this.shadowTex);
+      soft.setAll({ uShadow: 7, uSize: this.shadowSize });
+      this.quad.draw();
     }
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
@@ -1323,7 +1357,7 @@ export class World {
     this.bind(5, gl.TEXTURE_2D, board.paint);
     this.bind(8, gl.TEXTURE_2D, board.body);
     this.bind(6, gl.TEXTURE_2D, this.pave);
-    this.bind(7, gl.TEXTURE_2D, this.shadowTex);
+    this.bind(7, gl.TEXTURE_2D, this.softTex);
     light.setAll({
       uDpr: this.dpr,
       uAir: inAir ? 1 : 0,
@@ -1363,41 +1397,50 @@ export class World {
       x = this.cross,
       swap = this.swap,
       crossing = this.o.still && x.t < 1 && x.from < x.to,
+      glue = intro === null ? -9 : lerp(-1.3, 1.5, clamp(intro / GLUE)),
       stubs = this.stubs | (cur === TICKETS && t === 0 ? 63 : 0);
 
-    // Листы, на которые смотрят прямо сейчас, и те, что выглядывают из-под них миллиметром.
-    const seen: number[] = [],
-      hidden: number[] = [];
-    let deep = false;
-    for (const [s, state] of [...rows, [BARE, 0] as const]) {
-      (deep ? hidden : seen).push(posters.slot[s] ?? -1, posters.sharp[s] ?? 0);
-      if (state === 0 && !holes.torn(s)) deep = true;
-    }
+    // Резкая афиша проявляется четверть секунды, поэтому и её хватает по полосе за кадр.
+    const prints = [...rows, [BARE, 0] as const].flatMap(([s]) => [
+      posters.slot[s] ?? -1,
+      posters.sharp[s] ?? 0,
+    ]);
     board.watch(
       [
         cur,
         tearing ? 1 : 0,
         stubs,
-        intro ?? -1,
-        this.gust ?? -1,
-        swap ? swap.t : -1,
+        intro === null ? 0 : 1,
+        this.gust === null ? 0 : 1,
         crossing ? x.t : -1,
         yank ? 1 : 0,
         ...(yank ? [] : rows.flat()),
-        ...seen,
       ],
-      [posters.poured, rows[0]?.[1] === 1 ? 0 : this.wet, ...hidden],
+      [
+        posters.poured,
+        rows[0]?.[1] === 1 ? 0 : this.wet,
+        intro ?? -1,
+        swap ? swap.t : -1,
+        ...prints,
+      ],
     );
+    if (swap || shown.swap > 0) this.touchSwap(swap ? swap.t : 1, l, board);
+    const box = [-l.view, l.bottom, l.view, l.top] as const;
     if (tearing)
       pieces.forEach((p, i) => {
         const a = shown.folds[i] ?? 0,
           b = folds[i] ?? 0;
-        if (a !== b)
-          board.touch({
-            at: [0, 0],
-            along: [p.dir[0], p.dir[1]],
-            span: [Math.min(a, b) - 0.08, Math.max(a, b) + 0.2, -9, 9],
-          });
+        if (a === b) return;
+        // Под щёткой лист ещё мокрый и мятый, и это видно на полметра от сгиба.
+        const tail = intro === null ? 0.2 : 0.7,
+          span = sweep(p, Math.min(a, b) - 0.08, Math.max(a, b) + tail, box);
+        if (span) board.touch({ at: [0, 0], along: [p.dir[0], p.dir[1]], span });
+      });
+    if (glue !== shown.glue)
+      board.touch({
+        at: [0, 0],
+        along: [0, 1],
+        span: [Math.min(glue, shown.glue) - 0.38, Math.max(glue, shown.glue) + 0.38, -9, 9],
       });
     if (yank) this.touchYank(yank, l, board);
     const now = this.hover,
@@ -1418,6 +1461,8 @@ export class World {
       folds: [...folds],
       hover: now ? { ...now, p: [...now.p], T: [...now.T] } : null,
       ticket: this.ticketOn,
+      swap: swap ? swap.t : 0,
+      glue,
       pull: yank ? yank.pull.map((v, i) => (yank.gone[i] ? 99 : v)) : [],
       T: yank ? [...yank.T] : [1, 0],
     };
@@ -1455,7 +1500,7 @@ export class World {
       // Лист, сила блеска, докуда дошёл клей, сколько складок ещё не разглажено.
       uWet:
         intro !== null
-          ? [folds[0] ?? 0, 1, lerp(-1.3, 1.5, clamp(intro / GLUE)), 1]
+          ? [folds[0] ?? 0, 1, glue, 1]
           : [-1.05 - (1 - this.wet) * 3, this.wet, -9, this.wet],
       uSwap: swap ? [swap.sheet, swap.slot, swap.t, l.portrait ? 7 : 5] : [-9, 0, 0, 1],
     });
@@ -1474,6 +1519,29 @@ export class World {
   }
 
   /** Во время рывка меняется только полоса между прежними и новыми линиями отрыва. */
+  /** Новый язык раскатывают рулоны. Переписываем там, где рулон проехал, остальное сохнет полосами. */
+  private touchSwap(t: number, l: Layout, board: Board): void {
+    const n = l.portrait ? 7 : 5,
+      h = 2 / n,
+      far = l.view + 0.3,
+      front = (time: number, id: number): number => {
+        const p = clamp(time * 1.5 - (id / n) * 0.6);
+        return lerp(-far, far, p * p * (3 - 2 * p));
+      };
+    for (let id = 0; id < n; id++) {
+      const a = front(this.shown.swap, id),
+        b = front(t, id);
+      if (a === b) continue;
+      const y = 1 - (id + 0.5) * h;
+      board.touch({
+        at: [0, y],
+        along: [id % 2 ? -1 : 1, 0],
+        // Перед рулоном бежит тень, за ним остаётся мокрая складка.
+        span: [Math.min(a, b) - 0.12, Math.max(a, b) + 0.26, -h / 2 - 0.004, h / 2 + 0.004],
+      });
+    }
+  }
+
   private touchYank(y: Yank, l: Layout, board: Board): void {
     const { pull: was, T } = this.shown;
     // Рука повернула рывок: дальний край линии сдвинулся сильнее ближнего.

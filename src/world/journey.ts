@@ -231,6 +231,32 @@ export function foldAt(
   return lo + (hi - lo) * Math.min(1, e);
 }
 
+/** Что вдоль рывка и поперёк него занимает полоса между двумя положениями сгиба. */
+export function sweep(
+  p: Piece,
+  from: number,
+  to: number,
+  box: readonly [number, number, number, number],
+): [from: number, to: number, left: number, right: number] | null {
+  const [x0, y0, x1, y1] = box;
+  let poly: Pt[] = [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ];
+  const n: Pt = [p.band[0], p.band[1]],
+    d: Pt = [p.dir[0], p.dir[1]];
+  // Рваная кромка гуляет на четверть метра, и рядом с ней решает соседняя полоса.
+  if (p.band[2] > -90) poly = clip(poly, n, p.band[2] - 0.32, true);
+  if (p.band[3] < 90) poly = clip(poly, n, p.band[3] + 0.32, false);
+  poly = clip(clip(poly, d, from, true), d, to, false);
+  if (poly.length < 3) return null;
+  const a = poly.map((q) => q[0] * d[0] + q[1] * d[1]),
+    b = poly.map((q) => q[1] * d[0] - q[0] * d[1]);
+  return [Math.min(...a), Math.max(...a), Math.min(...b), Math.max(...b)];
+}
+
 export const jitterOf = (sheet: number): [number, number, number, number] => {
   const h = (k: number): number => {
     const s = Math.sin(sheet * 127.1 + k * 311.7) * 43758.5453;

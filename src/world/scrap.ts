@@ -98,7 +98,7 @@ export class Scrap {
     this.bend = (0.6 + R() * 1.6) * (R() < 0.5 ? -1 : 1);
     this.bendDir = R() * 3.14;
     this.twist = (R() - 0.5) * 3;
-    this.curl = clamp(1.7 / Math.max(this.rect[2], this.rect[3]), 1.1, 4.4);
+    this.curl = clamp(1.7 / Math.max(this.rect[2], this.rect[3]), 1.1, 4.4) * (0.45 + R() * 0.75);
     this.floor = ground + 0.006 + (order % 40) * 0.0011;
     if (roll) {
       const { T, th } = roll,
@@ -126,9 +126,10 @@ export class Scrap {
         const fan = (R() - 0.5) * 1.5,
           fx = T[0] * Math.cos(fan) - T[1] * Math.sin(fan),
           fy = T[0] * Math.sin(fan) + T[1] * Math.cos(fan);
-        this.v = [fx * 3.4, fy * 2.1 + 0.6, 4.9 + R() * 1.1];
+        // Уходит вбок быстрее, чем приближается: закрыть собой весь кадр он не успевает.
+        this.v = [fx * 5.8, fy * 5 + 0.6, 3.9 + R() * 0.9];
         // Лист загнут изнанкой наружу и на лету распрямляется: мимо зрителя он проходит печатью к нему.
-        const flip = -(3.1 + R() * 1.2);
+        const flip = -(4.7 + R() * 1.4);
         this.w = [-T[1] * flip, T[0] * flip, (R() - 0.5) * 2.2];
         this.bend = 0.25;
         this.twist = (R() - 0.5) * 0.7;

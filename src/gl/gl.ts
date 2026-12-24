@@ -1,3 +1,5 @@
+import { breath } from '../breath.ts';
+
 /** Тонкая обёртка над WebGL 2: программа с кэшем адресов, сетка, текстуры. */
 export type Uniform = number | readonly number[] | Float32Array;
 
@@ -95,7 +97,11 @@ export async function compiled(
       !programs.every((p) => gl.getProgramParameter(p.handle, ext.COMPLETION_STATUS_KHR) as boolean)
     )
       await new Promise((r) => setTimeout(r, 12));
-  for (const p of programs) p.finish();
+  // Перечень переменных у драйвера спрашиваем по одной программе за раз.
+  for (const p of programs) {
+    await breath();
+    p.finish();
+  }
 }
 
 export class Grid {
