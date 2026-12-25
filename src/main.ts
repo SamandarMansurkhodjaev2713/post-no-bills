@@ -82,7 +82,8 @@ function hang(id: string): void {
 function early(): () => void {
   let menu = false;
   const seat = (): void => {
-      if (root.classList.contains('gl')) hang(SHEETS[Math.floor(stageNow())] ?? 'hero');
+      // Лист уже наполовину сорван: бумага доедет сама, и читать будут следующий.
+      if (root.classList.contains('gl')) hang(SHEETS[Math.floor(stageNow() + 0.3)] ?? 'hero');
     },
     ask = (): void => void (menu = true),
     opener = $<HTMLButtonElement>('[data-menu]');
@@ -446,6 +447,19 @@ async function start(): Promise<void> {
   world.rehearse();
   await breath();
   await world.warm();
+  /**
+   * Стена проступает сквозь картинку, только если на обеих один и тот же лист и страница стоит.
+   * Иначе две афиши просвечивали бы друг сквозь друга, и не читалась бы ни одна: тогда стена сменяет её сразу.
+   */
+  const print = $<HTMLImageElement>('.stage .frame img'),
+    cut = (): void => stage.classList.add('cut');
+  if (
+    stageNow() % 1 > DWELL ||
+    !print.complete ||
+    !print.currentSrc.endsWith(`/${SHEETS[world.sheet] ?? ''}.webp`)
+  )
+    cut();
+  else addEventListener('scroll', cut, { once: true, passive: true });
   root.classList.add('live');
   ready();
   setTimeout(healthy, 60_000);

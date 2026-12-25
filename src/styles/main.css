@@ -627,6 +627,9 @@ html:not(.gl) .bar {
 .live .stage canvas {
   opacity: 1;
 }
+.stage.cut canvas {
+  transition: none;
+}
 .stage,
 .over {
   --h: min(100svh - var(--bar) - var(--kerb), (100vw - var(--side) * 2) / var(--a));

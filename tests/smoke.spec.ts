@@ -469,6 +469,40 @@ test('слова меняются сразу, даже если афиша на 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en', { timeout: 2000 });
 });
 
+test('прокрутили, пока стена собирается: две афиши не просвечивают друг сквозь друга', async ({
+  page,
+}) => {
+  await page.goto('./?nointro&hour=14', { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Object.assign(window, { seen });
+    const canvas = document.querySelector('.stage canvas'),
+      print = document.querySelector<HTMLImageElement>('.stage .frame img');
+    const look = (): void => {
+      const o = canvas ? Number(getComputedStyle(canvas).opacity) : 1;
+      if (o > 0.02 && o < 0.98) seen.push(`${o.toFixed(2)} ${print?.currentSrc ?? ''}`);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  // Крутим, не останавливаясь, пока стена не оживёт.
+  for (let i = 0; i < 12; i++) {
+    await page.evaluate(() => {
+      scrollBy(0, 110);
+    });
+    await page.waitForTimeout(40);
+  }
+  await page.waitForFunction(() => {
+    const c = document.documentElement.classList;
+    scrollBy(0, 1);
+    return c.contains('live') || !c.contains('gl');
+  });
+  await page.waitForTimeout(500);
+  const mixed = await page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+  // Один кадр до события прокрутки ещё возможен, дальше стена непрозрачна.
+  expect(mixed.length, mixed.join()).toBeLessThan(2);
+});
+
 test('картинка для мессенджеров: полный адрес на каждой странице', async ({ request }) => {
   for (const path of ['', 'ru/', 'tickets/', 'ru/tickets/', '404.html']) {
     const html = await (await request.get(`./${path}`)).text();
