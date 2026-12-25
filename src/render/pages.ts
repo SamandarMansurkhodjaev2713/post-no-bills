@@ -70,6 +70,8 @@ const picture = (id: string, T: Content, stage = false): string => {
  * Она одна на оба языка: русский лежит в шаблоне и встаёт на место, если заблудились в /ru/.
  */
 const HOME = '/post-no-bills/';
+/** Мессенджеры относительный адрес картинки не открывают, им нужен полный. */
+const SITE = `https://samandarmansurkhodjaev2713.github.io${HOME}`;
 
 const head = (kind: PageKind, T: Content, title: string, description: string): string => {
   const r = depth(kind, T),
@@ -85,7 +87,13 @@ ${kind === 'lost' ? `<base href="${HOME}">\n` : ''}${OPT_IN}
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:type" content="website">
-<meta vite-ignore property="og:image" content="${r}cover.jpg">
+<meta property="og:site_name" content="Post No Bills">
+<meta property="og:locale" content="${T.lang === 'ru' ? 'ru_RU' : 'en_GB'}">
+${kind === 'lost' ? '' : `<meta property="og:url" content="${SITE}${T.lang === 'ru' ? 'ru/' : ''}${tail}">\n`}<meta property="og:image" content="${SITE}cover.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${esc(`${T.hero.title}, ${T.hero.kind.join(' ')}, ${T.hero.dates}`)}">
+<meta name="twitter:card" content="summary_large_image">
 ${kind === 'lost' ? '<meta name="robots" content="noindex">' : `<link vite-ignore rel="alternate" hreflang="en" href="${r}${tail}"><link vite-ignore rel="alternate" hreflang="ru" href="${r}ru/${tail}">`}
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 ${
@@ -208,10 +216,10 @@ function tickets(T: Content): string {
 <header class="bar"><a class="mark" href="../" aria-label="PNB, ${esc(T.nav.home)}">PNB</a>${ear(T)}${langLink('tickets', T)}</header>
 <main class="slip">
 <div class="held"><canvas width="1000" height="470" role="img" aria-label="${esc(F.doneAlt)}"></canvas></div>
-<form novalidate data-name="${esc(F.errName)}" data-email="${esc(F.errEmail)}" data-qty="${esc(F.errQty)}" data-pay="${esc(F.errPay)}" data-need-qty="${esc(F.needQty)}" data-need-name="${esc(F.needName)}" data-need-email="${esc(F.needEmail)}" data-label="${esc(F.pay)}" data-busy="${esc(F.paying)}" data-one="${esc(F.oneShort)}" data-four="${esc(F.fourShort)}" data-invalid="${esc(F.invalid)}" data-dates="${esc(T.hero.dates)}">
+<form novalidate data-name="${esc(F.errName)}" data-email="${esc(F.errEmail)}" data-email-bad="${esc(F.badEmail)}" data-passes="${esc(F.passes.join())}" data-on-all="${esc(F.onAll)}" data-all="${esc(F.all)}" data-qty="${esc(F.errQty)}" data-pay="${esc(F.errPay)}" data-need-qty="${esc(F.needQty)}" data-need-name="${esc(F.needName)}" data-need-email="${esc(F.needEmail)}" data-label="${esc(F.pay)}" data-busy="${esc(F.paying)}" data-one="${esc(F.oneShort)}" data-four="${esc(F.fourShort)}" data-invalid="${esc(F.invalid)}" data-dates="${esc(T.hero.dates)}">
 <h1>${F.title}</h1>
 <noscript><p class="note">${nb(F.noscript)}</p></noscript>
-<fieldset class="row"><legend>${nb(F.one)}</legend>${qty('one', F.oneLess, F.oneMore)}<div class="which"><label for="day">${F.day}</label><select id="day" disabled>${T.programme.days.map((d) => `<option value="${d.id}">${esc(d.full)}</option>`).join('')}</select></div></fieldset>
+<fieldset class="row"><legend>${nb(F.one)}</legend>${qty('one', F.oneLess, F.oneMore)}<div class="which"><label for="day">${F.day}</label><select id="day" disabled>${T.programme.days.map((d, i) => `<option value="${d.id}" data-on="${esc(F.on[i] ?? '')}">${esc(d.full)}</option>`).join('')}</select></div></fieldset>
 <fieldset class="row"><legend>${nb(F.four)}</legend>${qty('four', F.fourLess, F.fourMore)}<p class="note">${nb(F.save)}</p></fieldset>
 ${err('e-qty')}
 <p class="field"><label for="name">${F.name}</label><input id="name" name="name" autocomplete="name" required aria-describedby="e-name"></p>${err('e-name')}

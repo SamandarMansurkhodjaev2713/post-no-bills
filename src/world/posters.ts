@@ -1,5 +1,5 @@
 import { LAND, PORT, PORT_PRINT } from '../content/geometry.ts';
-import { arrayTexture } from '../gl/gl.ts';
+import { arrayTexture, loadBitmap, tileTexture } from '../gl/gl.ts';
 import { printed } from './helper.ts';
 import { BARE, LAST_YEAR, NOTES, SHEETS } from './journey.ts';
 import type { Print } from './press.ts';
@@ -81,6 +81,11 @@ export class Posters {
   private size: Size = [1, 1];
   private format: 'land' | 'port' = 'land';
   private version = 0;
+  private asides = 0;
+  /** У какой пачки маленьких листов уже есть крошечные оттиски. */
+  private thumbed: WebGLTexture | null = null;
+  /** Листы, чей маленький оттиск уже настоящий. */
+  private readonly minted = new Set<number>();
   private early: { url: string; print: Promise<Print> } | null = null;
 
   constructor(
@@ -104,6 +109,7 @@ export class Posters {
     this.sharp.fill(0);
     this.old.clear();
     this.next = this.leaving = -1;
+    this.minted.clear();
     this.big = arrayTexture(gl, gl.RGBA8, ...this.size, SLOTS, LEVELS.big);
     this.filter(this.big);
     this.small = arrayTexture(gl, gl.RGBA8, ...SMALL[format], SHEETS.length, LEVELS.small);
@@ -129,13 +135,55 @@ export class Posters {
     ];
   }
 
-  /** Маленькие оттиски всех листов. */
-  async loadSmall(order: readonly number[]): Promise<void> {
+  /**
+   * Вся пачка одной крошечной картинкой. Прыгнули через всю стену раньше, чем приехали афиши,
+   * и на листе уже видно, что это за афиша, а не чистая бумага.
+   */
+  async loadThumbs(
+    scratch: WebGLFramebuffer,
+    draw: (i: number, n: number, w: number, h: number) => void,
+  ): Promise<void> {
+    const { gl, format, small } = this;
+    if (!small || this.thumbed === small) return;
+    const bmp = await loadBitmap(`${this.folder}${format}-s/all.webp`).catch(() => null);
+    // Пока ехала, стену повернули или настоящие оттиски уже пришли.
+    if (!bmp || small !== this.small || this.thumbed === small) return;
+    this.thumbed = small;
+    gl.activeTexture(gl.TEXTURE11);
+    const strip = tileTexture(gl, bmp);
+    bmp.close();
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.viewport(0, 0, ...SMALL[format]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scratch);
+    for (let i = 0; i < SHEETS.length; i++) {
+      if (this.minted.has(i)) continue;
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, small, 0, i);
+      draw(i, SHEETS.length, ...SMALL[format]);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(strip);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, small);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    this.poured++;
+    this.changed();
+  }
+
+  /** Маленькие оттиски всех листов. Первыми едут те, что ближе к посетителю, куда бы он ни ушёл. */
+  async loadSmall(near: () => number): Promise<void> {
     const { version } = this,
-      [w, h] = SMALL[this.format];
-    await this.each(order, async (i) => {
-      if (version === this.version) await this.load(i, `${this.format}-s`, w, h, { big: false });
-    });
+      [w, h] = SMALL[this.format],
+      left = new Set(SHEETS.keys());
+    const run = async (): Promise<void> => {
+      while (left.size && version === this.version) {
+        const at = near(),
+          far = (i: number): number => (i >= at ? i - at : (at - i) * 2),
+          i = [...left].reduce((a, b) => (far(b) < far(a) ? b : a));
+        left.delete(i);
+        await this.load(i, `${this.format}-s`, w, h, { big: false });
+      }
+    };
+    await Promise.all([run(), run(), run()]);
   }
 
   /** Крупные листы. now: первый кадр ещё не показан, заливаем без очереди. */
@@ -177,8 +225,22 @@ export class Posters {
     return `${folder}${size}/${SHEETS[i] ?? 'hero'}.webp`;
   }
 
+  /** На этом языке стена и говорит. Если везли другой, он уже не нужен. */
+  speaks(folder: string): boolean {
+    if (folder !== this.folder) return false;
+    this.stopAside();
+    return true;
+  }
+  private stopAside(): void {
+    this.asides++;
+    this.next = -1;
+    const i = this.queue.findIndex((q) => q.aside);
+    if (i >= 0) this.queue.splice(i, 1)[0]?.done(-1);
+  }
+
   /** Готовит тот же лист на другом языке рядом со старым. Возвращает его ячейку. */
   prepare(folder: string, i: number): Promise<number> {
+    this.stopAside();
     return this.load(i, this.format, ...this.size, { big: true, aside: true, folder });
   }
 
@@ -247,7 +309,10 @@ export class Posters {
       layer = job.big ? job.slot : job.i;
     if (p) this.put(tex, layer, p);
     if (job.next < job.pieces.length) return true;
-    if (!job.big) return end(job.i);
+    if (!job.big) {
+      this.minted.add(job.i);
+      return end(job.i);
+    }
     if (job.aside) this.next = job.slot;
     else {
       const was = this.slot[job.i] ?? -1;
@@ -286,7 +351,7 @@ export class Posters {
     h: number,
     o: { big: boolean; aside?: boolean; now?: boolean; folder?: string },
   ): Promise<number> {
-    const { version } = this,
+    const { version, asides } = this,
       url = this.url(o.folder ?? this.folder, size, i),
       early = o.big && this.early?.url === url ? this.early.print : null;
     if (early) this.early = null;
@@ -295,7 +360,7 @@ export class Posters {
     )
       .then(cutUp)
       .catch(() => null);
-    if (!pieces || version !== this.version) return -1;
+    if (!pieces || version !== this.version || (o.aside && asides !== this.asides)) return -1;
     return new Promise((done) => {
       const job: Job = {
         i,

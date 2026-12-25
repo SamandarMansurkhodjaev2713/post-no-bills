@@ -847,7 +847,7 @@ float strip(vec2 q){
 float melt(vec2 q){
   if (uFade >= 1.) return 1.;
   float n = fbm(q * 9. + uMine.x) * .7 + n1(q * 70.) * .3;
-  return mix(uFade, 1., .2) * smoothstep(n - .22, n + .16, uFade * 1.3) * smoothstep(0., .14, uFade);
+  return mix(uFade, 1., .7) * smoothstep(n - .1, n + .07, uFade * 1.2) * smoothstep(0., .14, uFade);
 }
 
 void main(){
@@ -1081,5 +1081,18 @@ void main(){
   // Чем мягче кадр, тем сильнее обводка. Полный кадр проходит без изменений.
   vec4 e = clamp(c + (c - n * .25) * (1. - uPart.x) * 1.4, 0., 1.);
   o = vec4(min(e.rgb, vec3(e.a)), e.a);
+}
+`;
+
+/** Один лист из полоски крошечных оттисков, растянутый на всю ячейку. */
+export const THUMB_FRAG = /* glsl */ `${HEAD}
+uniform sampler2D uStrip;
+uniform vec4 uCell;       // начало и ширина ячейки, пиксель листа
+out vec4 o;
+void main(){
+  // Крайний ряд соседнего листа сюда не подмешиваем.
+  float e = .5 / float(textureSize(uStrip, 0).x);
+  vec2 uv = clamp(gl_FragCoord.xy * uCell.zw, .01, .99);
+  o = vec4(texture(uStrip, vec2(uCell.x + clamp(uv.x * uCell.y, e, uCell.y - e), uv.y)).rgb, 1.);
 }
 `;

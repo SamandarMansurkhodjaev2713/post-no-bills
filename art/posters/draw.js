@@ -60,7 +60,7 @@
       this.g.fillRect(0, 0, W, H);
       this.runs = 0;
     }
-    ink(color, draw, { dx = 0, dy = 0, mode = 'multiply', wear = 1, alpha = 1 } = {}) {
+    ink(color, draw, { dx = 0, dy = 0, mode = 'multiply', wear = 1, alpha = 1, fair = 0.12 } = {}) {
       const l = mk(this.W, this.H), g = l.getContext('2d');
       g.fillStyle = g.strokeStyle = '#000';
       g.lineJoin = 'round';
@@ -78,7 +78,7 @@
       g.translate(-o, -o * 0.6);
       g.globalAlpha = wear;
       g.fill(rest, 'evenodd');
-      g.globalAlpha = wear * 0.12;
+      g.globalAlpha = wear * fair;
       g.fill(fine);
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.globalAlpha = 1;
@@ -200,7 +200,7 @@
       if (P) {
         g.clearRect(W * 0.6 - 26, 678, W, T.lang === 'ru' ? 362 : 280);
         g.clearRect(0, H - 116, W, 116);
-      } else g.clearRect(1330, 958, W, H);
+      } else g.clearRect(1330, 884, W, H);
     });
     p.ink(BLUE, (g) => {
       if (P) {
@@ -218,13 +218,16 @@
         row(g, T.hero.dates, F.league, 104, m, 146, 432);
         row(g, T.hero.city, F.league, 104, m + 500, 146, W - m * 2 - 506, { align: 'right' });
         para(g, T.hero.line, F.league, 88, W * 0.6, 706, W * 0.4 - m + 4, 0.93);
-        row(g, T.lang === 'ru' ? 'Музыка и плакат, девятый год' : 'Music and posters, year nine', F.text, 38, m, H - 56, W - m * 2);
+        row(g, T.hero.kind.join(' '), F.text, 54, m, H - 52, W - m * 2);
       } else {
         const x = 1360, w = W - m - x;
-        row(g, T.hero.dates, F.league, 176, x, 770, w);
-        row(g, T.hero.city, F.league, 176, x, 936, w);
+        row(g, T.hero.dates, F.league, 150, x, 738, w);
+        row(g, T.hero.city, F.league, 150, x, 862, w);
+        // Что это такое, видно сразу: название само говорит «не клеить», а не «приходите на фестиваль».
+        const size = same(g, T.hero.kind, F.league, 124, w);
+        T.hero.kind.forEach((s, i) => row(g, s, F.league, size, x, 996 + i * size * 0.86, w));
         const q = T.hero.line.split('. ');
-        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.text, 50, x, 1028 + i * 66, w));
+        q.forEach((s, i) => row(g, s.replace(/\.?$/, '.'), F.text, 31, x + (i * w) / 2, 1164, w / 2 - 10));
       }
     }, { dx: -2, dy: 1 });
     return p.c;
@@ -1076,7 +1079,8 @@
           low = Math.max(low, para(g, n.text, (z) => F.text(z, 600), 47, x, y + 130, cw, 1.24, { cut: true }));
         });
       }
-    });
+      // Крапинки одинаковы везде: иначе вокруг строк видны тёмные плашки, а поверх букв белые кляксы.
+    }, { wear: 0.3, fair: 1 });
     return p.c;
   };
 

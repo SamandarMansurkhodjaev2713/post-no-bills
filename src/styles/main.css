@@ -1734,6 +1734,9 @@ html:not(.gl) .corner {
   .field.field {
     margin-top: 0;
   }
+  .err:has(+ .field) {
+    --next: 0px;
+  }
 }
 select,
 input:not([type='checkbox'], [type='radio']) {
@@ -1744,6 +1747,11 @@ input:not([type='checkbox'], [type='radio']) {
   background: #fff;
   border: 2px solid var(--ink);
   border-radius: 0;
+}
+/* Рамка фокуса прилегает к полю: ни подписи над ним, ни ярлыка соседа она не касается. */
+:is(select, input:not([type='checkbox'], [type='radio'])):focus-visible {
+  outline-offset: 0;
+  box-shadow: none;
 }
 select {
   cursor: pointer;
@@ -1761,6 +1769,13 @@ select:disabled {
   background-color: transparent;
   border-style: dashed;
 }
+/* Билета на день ещё нет, и выбирать не из чего: строка стоит, но бледная. */
+.which:has(select:disabled) {
+  opacity: 0.42;
+}
+.which:has(select:disabled) label {
+  cursor: default;
+}
 .field {
   margin-top: 18px;
 }
@@ -1777,11 +1792,15 @@ select:disabled {
   z-index: 1;
   width: fit-content;
   height: 28px;
-  margin: calc(-32px - var(--in, 52px)) 0 calc(4px + var(--in, 52px)) auto;
+  /* Последним слагаемым возвращаем просвет до следующего поля: иначе ярлык его съедает и форма дёргается. */
+  margin: calc(-32px - var(--in, 52px)) 0 calc(4px + var(--in, 52px) + var(--next, 18px)) auto;
   padding: 0 11px;
   font-size: 16px;
   line-height: 28px;
   white-space: nowrap;
+}
+.err:has(+ .total) {
+  --next: 24px;
 }
 fieldset:has(+ .err:not([hidden])) .note {
   display: none;

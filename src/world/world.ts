@@ -23,6 +23,7 @@ import {
   QUAD_VERT,
   RAGS_FRAG,
   SCALE_FRAG,
+  THUMB_FRAG,
   SPRITE_FRAG,
   SPRITE_VERT,
   WALL_FRAG,
@@ -39,7 +40,6 @@ import {
   LAST_YEAR,
   NOTES,
   patternFor,
-  SHEETS,
   TICKETS,
   type Piece,
 } from './journey.ts';
@@ -116,7 +116,7 @@ const GUST = 0.24;
 
 export class World {
   private readonly programs: Record<
-    'wall' | 'soft' | 'light' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale',
+    'wall' | 'soft' | 'light' | 'left' | 'rags' | 'paper' | 'sprite' | 'scale' | 'thumb',
     Program
   >;
   private readonly quad: Grid;
@@ -216,6 +216,8 @@ export class World {
   /** Афиша уже висит, щётка только приглаживает её: клеить с пустой стены не нужно. */
   private hung = false;
   private gust: number | null = null;
+  /** Которая по счёту смена языка: ответ на прошлую уже не нужен. */
+  private turn = 0;
   private swap: { sheet: number; slot: number; t: number; folder: string } | null = null;
   private wet = 0;
   /** С какой сырости начали сохнуть. */
@@ -240,6 +242,7 @@ export class World {
       paper: new Program(gl, PAPER_VERT, PAPER_FRAG),
       sprite: new Program(gl, SPRITE_VERT, SPRITE_FRAG),
       scale: new Program(gl, QUAD_VERT, SCALE_FRAG),
+      thumb: new Program(gl, QUAD_VERT, THUMB_FRAG),
     };
     this.quad = new Grid(gl, 1, 1);
     this.fine = new Grid(gl, 128, 96);
@@ -385,28 +388,42 @@ export class World {
   }
   /** Маленькие оттиски всей стены, начиная с того места, где стоит посетитель. */
   loadRest(): Promise<void> {
-    const n = SHEETS.length;
-    return this.posters.loadSmall(SHEETS.map((_, i) => (this.sheet + i) % n));
+    void this.loadThumbs();
+    return this.posters.loadSmall(() => this.sheet);
+  }
+  /** Крошечные оттиски всей стены: одна картинка легче двух афиш. */
+  loadThumbs(): Promise<void> {
+    const p = this.programs.thumb;
+    return this.posters.loadThumbs(this.scratch, (i, n, w, h) => {
+      p.use();
+      p.setAll({ uStrip: 11, uCell: [i / n, 1 / n, 1 / w, 1 / h] });
+      this.quad.draw();
+    });
   }
 
   private folder(lang: string): string {
     return `${this.o.base}posters/${lang}/`;
   }
-  /** Полосы с новым языком ложатся поверх листа, который сейчас перед глазами. */
-  async setLang(lang: string, ready: () => Promise<void>): Promise<void> {
+  /**
+   * Полосы с новым языком ложатся поверх листа, который сейчас перед глазами. Слова страницы их не ждут:
+   * нажали, и бумага уже едет, а афишу клеят, как только она распакуется.
+   */
+  async setLang(lang: string): Promise<void> {
     this.settle();
     const sheet = this.sheet,
       folder = this.folder(lang),
-      // Дольше секунды слова афишу не ждут: она проявится следом.
-      slot = await Promise.race([
-        this.posters.prepare(folder, sheet),
-        new Promise<number>((done) => setTimeout(done, 1000, -1)),
-      ]);
-    await ready();
-    if (slot < 0 || this.o.still || this.tearT() > 0) {
-      this.swap = { sheet, slot, t: 1, folder };
-      this.settle();
-    } else this.swap = { sheet, slot, t: 0, folder };
+      turn = ++this.turn;
+    // Вернулись к прежнему языку раньше, чем доехал новый: на стене и так висит то, что нужно.
+    if (this.posters.speaks(folder)) return;
+    const slot = await Promise.race([
+      this.posters.prepare(folder, sheet),
+      new Promise<number>((done) => setTimeout(done, 4000, -1)),
+    ]);
+    // Пока ждали, язык сменили ещё раз: этот лист уже никому не нужен.
+    if (turn !== this.turn) return;
+    const now = slot < 0 || this.o.still || this.tearT() > 0 || this.sheet !== sheet;
+    this.swap = { sheet, slot, t: now ? 1 : 0, folder };
+    if (now) this.settle();
     this.dirty = true;
   }
   expectLang(lang: string): void {
@@ -1001,7 +1018,8 @@ export class World {
     s.prev = r.prev;
     if (this.o.still) s.hush();
     this.scraps.push(s);
-    if (this.loose > MAX_SCRAPS) this.scraps.find((q) => !q.whole && !q.hurried)?.hurry(0.45);
+    if (this.loose > MAX_SCRAPS)
+      this.scraps.find((q) => !q.whole && !q.hurried)?.hurry(0.45, false);
     this.saved.push({ s: data.sheet, p: data.pts, a: r.target.above });
     this.o.events.onDetach(data);
     this.o.events.onChange();

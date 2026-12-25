@@ -40,9 +40,10 @@ const DRAG_FACE = G / (1.3 * 1.3);
 const DRAG_EDGE = 0.22;
 /** Дальше этого места лист уже за спиной у зрителя. */
 const PAST = 5.2;
-/** Сорванное не копится: секунду кусок виден целиком, потом за две с небольшим размокает и сходит на нет. */
-const SEEN = 1,
-  MELT = 2.1;
+/** Сорванное не копится: кусок долетает до тротуара целым, там размокает и через LIFE секунд сходит на нет. */
+const LIFE = 3.1,
+  /** Дольше этого в воздухе не ждём: зацепился или качается, тает там, где есть. */
+  ALOFT = 2.2;
 
 export class Scrap {
   readonly center: V2;
@@ -61,8 +62,10 @@ export class Scrap {
   /** Листу из прокрутки говорят исчезнуть, когда лист вернулся на стену. */
   auto = -1;
   prev = -1;
-  private seen = SEEN;
-  private melt = MELT;
+  private age = 0;
+  /** За сколько секунд растает. 0: ещё целый. */
+  private melt = 0;
+  private brief = 0;
   private gone = 0;
   /** Его уже поторопили: место нужно следующему куску. */
   hurried = false;
@@ -156,11 +159,11 @@ export class Scrap {
   }
   private readonly floor: number;
 
-  /** Уходит раньше срока, но всё равно плавно. */
-  hurry(time: number): void {
+  /** Уходит раньше срока, но всё равно плавно. midair: ждать, пока долетит, некогда. */
+  hurry(time: number, midair = true): void {
     this.hurried = true;
-    this.seen = 0;
-    this.melt = Math.min(this.melt, time);
+    this.brief = time;
+    if (midair || this.melt) this.melt = this.melt ? Math.min(this.melt, time) : time;
   }
   /** Без движения: кусок никуда не летит и мягко гаснет там, где его сорвали. */
   hush(): void {
@@ -168,7 +171,12 @@ export class Scrap {
     this.hurry(0.3);
   }
   private tire(dt: number): void {
-    if ((this.seen -= dt) > 0) return;
+    this.age += dt;
+    if (!this.melt) {
+      // Полупрозрачная бумага на лету похожа на стекло, поэтому тает она только лёжа.
+      if (this.p[1] > this.floor + 0.05 && this.age < ALOFT) return;
+      this.melt = this.brief || Math.max(0.7, LIFE - this.age);
+    }
     this.gone = Math.min(1, this.gone + dt / this.melt);
     this.fade = 1 - smooth(0, 1, this.gone);
     // Размокшая бумага теряет завиток и ложится на плитку.

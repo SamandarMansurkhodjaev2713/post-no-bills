@@ -58,6 +58,20 @@ function bought(): string[] {
   return lines;
 }
 
+/** Итог словами: «2 билета на четверг, 1 билет на 4 дня». */
+function spoken(): string {
+  const passes = word('passes').split(','),
+    form = new Intl.PluralRules(lang),
+    say = (n: number, on: string): string => {
+      const k = form.select(n);
+      return `${n}\u00a0${passes[k === 'one' ? 0 : k === 'few' ? 1 : 2] ?? ''} ${on.replace(' ', '\u00a0')}`;
+    };
+  const lines: string[] = [];
+  if (count.one) lines.push(say(count.one, day.selectedOptions[0]?.dataset.on ?? ''));
+  if (count.four) lines.push(say(count.four, word('onAll')));
+  return `${lines.join(', ')}. ${word('all')}\u00a0${euro(sum())}`;
+}
+
 type Fault = 'qty' | 'name' | 'email' | 'pay';
 const faults = new Set<Fault>();
 let busy = false;
@@ -105,18 +119,22 @@ function show(): void {
 function label(): void {
   const need = (['qty', 'name', 'email'] as const).find((f) => faults.has(f));
   $<HTMLElement>('form .stub span').textContent = need
-    ? word(`need${need[0]?.toUpperCase() ?? ''}${need.slice(1)}`)
+    ? need === 'email' && mail() === 'emailBad'
+      ? word('emailBad')
+      : word(`need${need[0]?.toUpperCase() ?? ''}${need.slice(1)}`)
     : sum()
       ? `${word('label')} ${euro(sum())}`
       : word('label');
 }
 
+/** Пусто и опечатка это разные ошибки: во втором случае почту уже вписали. */
+const mail = (): 'email' | 'emailBad' => (email.value.trim() ? 'emailBad' : 'email');
 function fail(id: Fault, wrong: boolean, field?: HTMLElement): void {
   const p = $<HTMLElement>(`#e-${id}`);
   if (wrong) faults.add(id);
   else faults.delete(id);
   p.hidden = !wrong;
-  p.textContent = wrong ? word(id) : '';
+  p.textContent = wrong ? word(id === 'email' ? mail() : id) : '';
   if (field && wrong) field.setAttribute('aria-invalid', 'true');
   else field?.removeAttribute('aria-invalid');
   if (!busy) label();
@@ -194,7 +212,7 @@ form.addEventListener('submit', (e) => {
 });
 
 function receipt(): void {
-  $<HTMLElement>('.done__sum').textContent = [...bought(), euro(sum())].join(', ');
+  $<HTMLElement>('.done__sum').textContent = spoken();
 }
 async function finish(): Promise<void> {
   await paint();

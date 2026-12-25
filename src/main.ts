@@ -246,6 +246,7 @@ async function start(): Promise<void> {
         { once: true, passive: true },
       );
   const first = [now, Math.min(now + 1, BARE)];
+  void world.loadThumbs();
   await world.loadFirst(first);
   world.setStage(stageNow(), true);
 
@@ -584,7 +585,9 @@ async function start(): Promise<void> {
         if (paste) endIntro();
         sound.play('roll');
         stir();
-        return world.setLang(to, swap).then(stir);
+        // Слова меняются сразу, афишу поверх старой клеят, как только она приедет.
+        void world.setLang(to).then(stir);
+        return swap();
       },
       after: (to) => {
         lang = to;
@@ -603,7 +606,7 @@ async function start(): Promise<void> {
     },
     still,
   );
-  setTimeout(() => tongue.prepare(), 4000);
+  setTimeout(() => tongue.prepare(), 600);
 }
 
 /**

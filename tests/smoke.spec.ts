@@ -389,9 +389,13 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   await page.locator('.qty button').nth(1).click();
   await expect(page.locator('#day')).toHaveValue('sat');
   await page.locator('#name').fill('Mirre');
+  // Пустое поле и опечатка это разные ошибки: вписанную почту не просят «вписать».
+  const empty = (await page.locator('#e-email').textContent()) ?? '';
   await page.locator('#email').fill('mirre@');
   await pay.click();
   await expect(page.locator('#email')).toBeFocused();
+  await expect(page.locator('#e-email')).not.toHaveText(empty);
+  await expect(pay).toHaveText('Check the email address');
   await page.locator('#email').fill('mirre@example.org');
   await expect(page.locator('#e-email')).toBeHidden();
   await page.locator('summary').click();
@@ -401,7 +405,7 @@ test('касса: ошибки, отказ оплаты, успех, на бил
   await expect(page.locator('#q-one')).toHaveText('1');
   await pay.click();
   await expect(page.locator('.done')).toBeVisible();
-  await expect(page.locator('.done__sum')).toHaveText('Saturday 12 June, €38');
+  await expect(page.locator('.done__sum')).toHaveText(/^1\sticket\sfor\sSaturday\. Total\s€38$/);
   // Место сменилось под листом: доезжать до верха странице не нужно.
   expect(await page.evaluate(() => scrollY)).toBe(0);
   // Сорванная квитанция падает за край экрана и не оставляет под собой пустой страницы.
@@ -437,6 +441,45 @@ test('языки: без перезагрузки, на том же месте, 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('html')).toHaveAttribute('data-same', '1');
   expect(errors).toEqual([]);
+});
+
+test('слова меняются сразу, даже если афиша на другом языке ещё едет', async ({ page }) => {
+  await page.goto('./?nointro&hour=14');
+  await live(page);
+  // Афишу держим четыре секунды: кнопка обязана ответить раньше.
+  await page.route('**/posters/ru/**', async (route) => {
+    await new Promise((ok) => setTimeout(ok, 4000));
+    await route.continue().catch(() => undefined);
+  });
+  await page.waitForTimeout(1200);
+  const ms = await page.evaluate(
+    () =>
+      new Promise<number>((ok) => {
+        const t = performance.now();
+        new MutationObserver(() => {
+          ok(performance.now() - t);
+        }).observe(document.documentElement, { attributeFilter: ['lang'] });
+        document.querySelector<HTMLElement>('.lang')?.click();
+      }),
+  );
+  expect(ms).toBeLessThan(500);
+  // Передумали, пока афиша в пути: прежний язык возвращается так же сразу.
+  await expect(page.locator('.lang:not([data-was])')).not.toHaveAttribute('aria-busy', 'true');
+  await page.locator('.lang:not([data-was])').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en', { timeout: 2000 });
+});
+
+test('картинка для мессенджеров: полный адрес на каждой странице', async ({ request }) => {
+  for (const path of ['', 'ru/', 'tickets/', 'ru/tickets/', '404.html']) {
+    const html = await (await request.get(`./${path}`)).text();
+    expect(html, path).toMatch(
+      /property="og:image" content="https:\/\/[^"]+\/post-no-bills\/cover\.jpg"/,
+    );
+    expect(html, path).toContain('content="summary_large_image"');
+  }
+  const cover = await request.get('./cover.jpg');
+  expect(cover.headers()['content-type']).toContain('jpeg');
+  expect((await cover.body()).length).toBeLessThan(300_000);
 });
 
 test('«Назад» и обновление возвращают на то же место, а не к якорю', async ({ page }) => {

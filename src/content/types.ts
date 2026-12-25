@@ -58,7 +58,10 @@ export interface Content {
   hero: Record<
     'title' | 'dates' | 'city' | 'line' | 'about' | 'cta' | 'hint' | 'hintTouch',
     string
-  >;
+  > & {
+    /** Что это такое, двумя строками на афише. */
+    kind: readonly [string, string];
+  };
   programme: { title: string; days: readonly Day[] };
   archive: { title: string; intro: string };
   years: readonly Year[];
@@ -114,6 +117,7 @@ export interface Content {
     | 'errQty'
     | 'errName'
     | 'errEmail'
+    | 'badEmail'
     | 'errPay'
     | 'needQty'
     | 'needName'
@@ -128,9 +132,16 @@ export interface Content {
     | 'again'
     | 'oneShort'
     | 'fourShort'
+    | 'onAll'
+    | 'all'
     | 'invalid'
     | 'noscript',
     string
-  >;
+  > & {
+    /** Один билет, два билета, пять билетов. */
+    passes: readonly [string, string, string];
+    /** «На пятницу»: по порядку дней. */
+    on: readonly string[];
+  };
   lost: Record<'title' | 'text' | 'back', string>;
 }
